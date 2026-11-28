@@ -1,7 +1,7 @@
 # macOS companion
 
-PickerMux 0.41.2 includes a SwiftUI menu-bar app with native macOS controls for inspecting and
-operating the existing PickerMux installation. It requires macOS 13 or newer,
+PickerMux 0.50.0 includes a SwiftUI menu-bar app with native macOS controls for
+inspecting and operating the PickerMux installation. It requires macOS 13 or newer,
 Apple silicon or Intel, and Node.js 22.15.0 or newer. The supported Node
 locations are `/opt/homebrew/bin/node`, `/usr/local/bin/node`, and
 `/usr/bin/node`; a runtime available only through an interactive shell profile
@@ -24,8 +24,9 @@ test artifacts. Use the [DMG download](../README.md#install).
 1. Install a supported Node.js runtime at one of the locations listed above.
 2. Open the reviewed disk image and drag **PickerMux.app** to **Applications**.
 3. Eject the disk image and open the copied app from **Applications**.
-4. With Codex fully closed and the configured provider's models available, turn on
-   **Use PickerMux in Codex** to authorize automatic installation.
+4. Fully quit Codex and make the provider's models available. Turn on
+   **Use PickerMux in Codex** for the LM Studio default or choose Ollama in
+   **Config → Local provider**.
 
 The image contains only the app and an Applications shortcut. Dragging the
 app installs its bundle; it does not install the CLI, modify Codex TOML,
@@ -87,19 +88,20 @@ Bridge actions remain unavailable until a validated status permits them.
 
 ## Token usage
 
-The panel shows **Token usage** for each visible external provider with recorded
-usage. Provider ID `lmstudio` is labelled **LM Studio**. Provider ID `kolibri`
-is intentionally omitted from every companion usage and performance row. The
-backend continues to collect, validate, and retain its bounded private Kolibri
-telemetry; filtering its presentation does not change requests, routing,
-certification, the durable ledger, or lifecycle authority.
-**Last model request** and **Since reset** are stacked vertically, each showing
-Input, Output, and Total values with right-aligned counts.
-When the backend supplies `token-performance-v1`, the menu adds **Output speed**
-only if a finite provider-specific duration and output count match that same
-provider's latest completed request. The value is output tokens per second and
-excludes prompt processing and network transfer time. Missing, stale, generic,
-or cross-provider timing produces no speed row; PickerMux does not infer a rate.
+The panel shows a **Token usage** card for each visible external provider
+with recorded usage, including previously used providers. The conventional
+IDs `lmstudio` and `ollama` appear as **LM Studio** and **Ollama**. Usage for
+`kolibri` remains available in the backend status.
+
+Each card has a bar for **Last model request** and another for **Since reset**.
+Each bar shows the split between **Input** and **Output** for that period,
+with the exact counts and total alongside it.
+
+**Output speed** uses the provider’s generation duration, as Ollama reports
+it. **Request rate** uses the full LM Studio provider request observed by
+PickerMux, including prompt processing and transfer. Both are shown in output
+tokens per second and require a valid matching measurement for the provider's
+latest completed request. Timing clears when the bridge restarts.
 The last request is the one that most recently finished, including when
 several chats run concurrently. A user turn can make several model requests
 for tools and context summaries; each is counted once. The values are updated
@@ -249,6 +251,7 @@ The menu offers actions according to the current validated state:
 | Action | Behavior |
 | --- | --- |
 | Use PickerMux in Codex | Automatically install/reactivate when turned on; deactivate while retaining installed state when turned off. |
+| Local provider (Config) | Review and apply the LM Studio or Ollama preset on an eligible installation with Codex fully closed. |
 | Refresh picker | Run the ordinary transaction with Codex fully closed. It does not quit Codex or submit certification prompts. |
 | Open Codex | Open Codex after the ready integration and active CLI have been verified. A refreshed catalog is loaded at app startup. |
 | Full refresh… (Config) | Confirm two graceful quits, possible task interruption, and invalidation of earlier encrypted compaction continuations, then schedule the independent receipt-bound recovery helper. |
@@ -263,16 +266,16 @@ The menu offers actions according to the current validated state:
 | Reset accumulated counts… (Config → Token usage) | Clear all providers' accumulated usage while retaining each last model request. |
 | Remove PickerMux completely… (Config) | Preview and confirm native Codex restoration plus complete owned removal, then stop background actions and explain app deletion in Finder. |
 
-The app controls models from the installed provider configuration, including
-local Ollama models and compatible Responses providers. New GUI installations
-use LM Studio by default. Activate another provider through the CLI with a
-custom configuration. Later app actions reuse it. See
-[supported provider kinds](CONFIGURATION.md#supported-provider-kinds).
+**Config → Local provider** can start PickerMux with Ollama or switch between
+eligible LM Studio and Ollama installations. It remembers both presets and
+publishes one at a time. Use the CLI to activate a custom or multi-provider
+configuration. Later app actions reuse it.
+[Local provider presets](CONFIGURATION.md#local-provider-presets).
 
 With LM Studio, load the desired weights and start its server before refreshing
-or installing. With Ollama, keep Ollama Desktop running with the allowlisted
-models installed. Both providers manage downloads and models in their own apps.
-[Ollama setup](CONFIGURATION.md#ollama-desktop).
+or installing. With Ollama, keep its local server running, either through
+Ollama Desktop or `ollama serve`, with the allowlisted models installed.
+[Ollama setup](CONFIGURATION.md#ollama).
 
 In **Config**, login startup uses `SMAppService.mainApp`. Automatic refresh
 and notifications are off by default. An enabled automatic refresh runs once
@@ -343,8 +346,8 @@ cannot be combined with `--force`.
 ## Switching from Ollama or cleaning configuration
 
 To serve local Ollama models through PickerMux, use the
-[Ollama provider setup](CONFIGURATION.md#ollama-desktop). The gateway switch
-below concerns ownership of the Codex picker settings.
+[Ollama provider setup](CONFIGURATION.md#ollama). The gateway switch below
+concerns ownership of the Codex picker settings.
 
 PickerMux and Ollama can both write the root gateway and model-catalog fields.
 The preview identifies an Ollama integration only from its supported local
@@ -449,7 +452,7 @@ pickermux companion status
 
 Its direct JSON snapshot has `schemaVersion: 1`, the fixed base
 `capabilities: ["integration-toggle-v1", "native-uninstall-v1",
-"native-only-lmstudio-setup-v1", "token-usage-v2",
+"native-only-lmstudio-setup-v1", "local-provider-setup-v1", "token-usage-v2",
 "token-usage-reset-v1"]` markers,
 the PickerMux version, fixed
 component status enums, a state, allowed actions, and fixed safe issues. Recovery
@@ -463,14 +466,25 @@ verified installed backend's private usage store while the bridge is stopped.
 Missing or invalid usage becomes an unavailable empty
 snapshot without changing lifecycle permissions. Older finite status payloads
 without usage or with `token-usage-v1` remain readable. The v1 and v2 usage
-capabilities are mutually exclusive. When the bounded optional performance
-projection is present, `token-performance-v1` is appended and carries volatile
-latest-request output-generation timing; it is not written to the durable usage
-ledger. The companion filters only provider ID `kolibri` from presentation,
-not from this validated backend protocol. `providerConfiguration` projects only
+capabilities are mutually exclusive. The optional `token-performance-v1`
+projection carries volatile latest-request timing outside the durable usage
+ledger. An available measurement has one duration field. `generationDurationMs`
+is provider generation time. `requestDurationMs` is the full observed
+LM Studio upstream exchange, measured from its start to clean completion.
+The backend protocol includes validated usage for `kolibri`.
+`providerConfiguration` projects only
 `native-only`, `external`, `not-installed`, or `unknown`; provider identities and
-endpoints are never exposed by that status field. No path, capability URL, model/account
-identifier, prompt, credential, or raw exception is returned.
+endpoints stay outside that field. `localProviderKind` adds a finite
+classification for the Config preset editor. Periodic status excludes
+provider ports, model tags, paths, capability URLs, account identifiers,
+prompts, credentials, and raw exceptions.
+
+Config uses `local-provider-settings` to read saved preset settings and
+`local-provider-preview` to review the selected changes. `local-provider-apply`
+requires the corresponding preview token and explicit consent. The presets
+accept a loopback port and, for Ollama, exact tags with context sizes. The
+backend verifies eligibility and Codex shutdown before activating the
+profile. The action returns completion and restart status.
 
 `run` accepts exactly one UTF-8 JSON request from stdin, up to 4,096 bytes,
 with a bounded wait. It rejects duplicate or unknown fields, extra requests,
@@ -603,8 +617,8 @@ node scripts/build-companion.mjs --output /tmp/pickermux-companion-development
 
 Choose a new output directory for each build; the builder refuses to replace
 one. The output contains `PickerMux.app`,
-`PickerMux-v0.41.2-macos-universal.tar.gz`,
-`PickerMux-v0.41.2-macos-universal.dmg`, `companion-manifest.json`, and
+`PickerMux-v0.50.0-macos-universal.tar.gz`,
+`PickerMux-v0.50.0-macos-universal.dmg`, `companion-manifest.json`, and
 `SHA256SUMS`. The universal binary contains `arm64` and `x86_64` slices
 targeting macOS 13. The manifest distinguishes `unsigned-development`,
 `apple-development` and `developer-id-notarized` artifacts and binds the bundled backend manifest,

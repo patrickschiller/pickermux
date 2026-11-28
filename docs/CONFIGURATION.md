@@ -75,12 +75,10 @@ Efficient Fidelity. Configure private-network access explicitly when the
 endpoint is local or on a trusted private network. The bridge itself always
 remains loopback-only.
 
-The companion's first installation uses the bundled LM Studio default. An
-existing exact native-only installation can adopt that same fixed default only
-through the explicit preview and confirmation described above. Activate a
-custom provider configuration through the CLI first; later companion actions
-reuse that installed configuration and the GUI never replaces it with the
-bundled default.
+The companion’s first installation uses the bundled LM Studio default when
+you turn on its integration switch. Open **Config → Local provider** to start
+with a different local preset or to switch an eligible installation.
+Activate custom and multi-provider configurations through the CLI.
 
 For a first installation from a compatible app bundle, pass the path to its
 bundled CLI.
@@ -108,12 +106,69 @@ installation and the existing certification recovery boundary. Ordinary
 Ollama, legacy MLX servers, and generic HF profiles without a reviewed tool
 protocol are text-only and excluded from tool certification.
 
-## Ollama Desktop
+## Local provider presets
 
-Use Ollama 0.18.1 or newer with an installed local text model. Keep Ollama
-Desktop open and run `ollama list` to find your exact model tags. The default
-API address is `http://127.0.0.1:11434`. A custom port on that IPv4 loopback
-address is also supported. [Ollama for macOS](https://docs.ollama.com/macos).
+The **Local provider** section in Config can set up or switch between LM
+Studio and Ollama. It is available for a first installation with a native
+Codex configuration, or an active installation with an eligible single local
+provider or no external providers. If PickerMux is paused, reactivate it
+before switching. With the 0.50.0 app and an older active PickerMux backend,
+reviewing and confirming a local preset upgrades the backend and switches
+the provider together. Keep the target server available during the switch.
+
+Keep the selected provider’s server running and fully quit Codex with
+**Command-Q**. Select a provider and verify its **Loopback port**.
+
+| Preset | Default endpoint | Model settings |
+| --- | --- | --- |
+| **LM Studio** | `http://127.0.0.1:1234/v1/responses` | Load your desired models in LM Studio. |
+| **Ollama** | `http://127.0.0.1:11434/api/chat` | Add up to 16 model rows with the exact **Model tag** and supported **Context tokens**. |
+
+Choose **Review & use LM Studio…** or **Review & use Ollama…** and confirm.
+To edit the active preset, choose **Review changes…**. Reopen Codex and select
+a model from the new picker. PickerMux retains the settings for both local
+presets and publishes the chosen preset’s models alongside native Codex
+models. For credentialed, remote, or multi-provider setups, apply a
+[custom configuration](#provider-configuration-changes).
+
+<a name="ollama-desktop"></a>
+
+## Ollama
+
+Use Ollama 0.18.1 or newer. Start the local server with Ollama Desktop or
+from the terminal. The API is at `http://127.0.0.1:11434` by default.
+PickerMux also supports a custom port at that IPv4 loopback address.
+[Ollama local API](https://docs.ollama.com/api/introduction),
+[Ollama Desktop for macOS](https://docs.ollama.com/macos).
+
+For a terminal-only setup, install the Ollama CLI. On a Mac supported by the
+Homebrew formula, you can install it with `brew install ollama`.
+[Homebrew Ollama formula](https://formulae.brew.sh/formula/ollama).
+
+With Ollama Desktop closed, start the server in one terminal and leave it
+running.
+
+```bash
+OLLAMA_HOST=127.0.0.1:11434 ollama serve
+```
+
+In another terminal, pull a local model and find its exact tag.
+
+```bash
+ollama pull gemma3:4b
+ollama list
+```
+
+You can use the same `ollama list` command with Ollama Desktop’s built-in
+server. If you enabled Ollama’s direct ChatGPT integration, turn off
+**ChatGPT (Desktop)** under **Apps** in Ollama before setting up PickerMux.
+[Ollama CLI reference](https://docs.ollama.com/cli),
+[Ollama’s disconnect instructions](https://docs.ollama.com/integrations/chatgpt#disconnect-chatgpt).
+
+Use [Local provider presets](#local-provider-presets) for menu setup. Use the
+example below for a custom or multi-provider configuration.
+
+### Custom Ollama configuration
 
 Save the following as a custom PickerMux configuration, substituting your
 local tag, picker slug, and display name. If you already use PickerMux,
@@ -159,12 +214,9 @@ Ollama’s `num_ctx`. PickerMux adds Ollama’s `:local` selector internally and
 accepts only local models through this adapter. Omit credentials and reasoning
 settings from the Ollama provider and its models.
 
-1. If you enabled Ollama’s direct ChatGPT integration, turn **ChatGPT
-   (Desktop)** off under **Apps** in Ollama. Leave Ollama Desktop running.
-   [Ollama’s disconnect instructions](https://docs.ollama.com/integrations/chatgpt#disconnect-chatgpt).
-2. Open Codex while signed in and wait for its model picker to load. Fully
+1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-3. From the PickerMux 0.42.0 development checkout, run the
+2. From the PickerMux 0.50.0 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash
@@ -179,7 +231,7 @@ settings from the Ollama provider and its models.
    /absolute/path/to/ollama.config.json` to apply changes. An Ollama-enabled
    app also bundles the
    [CLI for custom setup](TECHNICAL_GUIDE.md#providers-and-requirements).
-4. Reopen Codex and select the Ollama model. After a completed text response,
+3. Reopen Codex and select the Ollama model. After a completed text response,
    open PickerMux’s menu to see the provider’s counts and **Output speed**.
 
 Text chats use Ollama’s native `/api/chat`, with streaming responses translated

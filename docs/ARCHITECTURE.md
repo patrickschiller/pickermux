@@ -66,8 +66,9 @@ local text models. `mlx-chat-completions` is a separate experimental adapter
 for immutable local HF model profiles and reviewed Kolibri tools. Automatic
 loaded-model discovery and the local context-compaction adapter remain
 LM Studio-specific. Reviewed MLX tools can also certify Efficient Fidelity.
-The companion's first-install default is LM Studio. It also controls other
-providers activated through the CLI's custom configuration.
+The companion's integration switch defaults to LM Studio on first install.
+A separate Config action reviews the local LM Studio and Ollama presets.
+Custom provider configurations use the CLI.
 
 ### Ollama text route
 
@@ -607,9 +608,12 @@ request is counted from its original provider response, once, before its
 compaction envelope is generated. Ollama’s terminal `prompt_eval_count` and
 `eval_count` become standard Responses usage. When present, validated Ollama
 `eval_duration` in nanoseconds supplies the transient generation measurement
-for `token-performance-v1`, using that protocol’s millisecond precision.
-Generic Responses providers retain their existing byte-preserving passthrough
-contract.
+for `token-performance-v1`, using that protocol’s millisecond precision. For
+LM Studio, the bridge measures the upstream exchange from start to clean EOF
+with a monotonic clock. This duration includes prompt processing and transport.
+The bounded status record associates either measurement with the usage from
+that same request. Generic Responses providers retain their existing
+byte-preserving passthrough contract.
 
 Only non-negative safe integer input/output counts are accepted. Total is
 their checked sum; a supplied provider total must agree. Cached input and
@@ -1212,6 +1216,16 @@ external-provider configuration. Resulting external models appear in the Codex
 model picker; the compact PickerMux menu presents providers and usage, not model
 inventory.
 
+The separate `local-provider-setup-v1` capability covers first setup from
+native Codex settings and eligible active installations. It exposes finite
+settings, preview, and apply actions for the two IPv4 loopback presets. Ollama
+settings contain exact tags and bounded context sizes. The apply action
+revalidates the reviewed profile, installation state and private service
+configuration before using the lifecycle transaction. It requires Codex
+fully closed. Only the chosen preset enters the active external-provider
+list. The private service configuration retains both presets for later use.
+The periodic status snapshot carries only a finite provider classification.
+
 Config exposes an explicit `full-refresh` action for a verified active, ready
 installation, including while Codex is running. It requires the same three
 native consent booleans as mismatch-driven `recover`, then delegates directly
@@ -1249,12 +1263,13 @@ model/request metadata. `token-usage-reset-v1` exposes only the explicit
 counts and retains the last request. Swift accepts both the previous finite
 status contracts, including memory-only v1 usage, and the new capability/field
 pair, validates all counts and provider IDs, and preserves usage while filtering
-actions. Optional `token-performance-v1` values remain a bounded volatile
-projection and are never added to the durable ledger. The presentation layer
-removes exactly provider ID `kolibri` from every usage/performance row; `lmstudio`
-remains visible as **LM Studio**, and backend telemetry remains unchanged. A
-performance row is labelled **Output speed** and exists only for a matching
-provider-specific latest-request measurement. Usage
+actions. Optional performance values remain a bounded volatile projection
+outside the durable ledger. The presentation layer shows proportions alongside
+exact input and output counts for the latest request and accumulated totals.
+It labels a matching generation-duration measurement **Output speed**, or a
+matching whole-request measurement **Request rate**. Provider IDs `lmstudio`
+and `ollama` appear as **LM Studio** and **Ollama**. The `kolibri` ID is
+filtered from the panel. Usage
 counters do not participate in
 notification transition identity. Failed probes produce partial results rather than
 raw errors. The app samples on a five-second polling cycle; backend deadlines

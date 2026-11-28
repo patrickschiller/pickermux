@@ -8,6 +8,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   readlink,
   rename,
   rm,
@@ -205,17 +206,98 @@ async function collectDistributionFiles(root, { allowExtraRootEntries = false } 
   return files;
 }
 
+function updateDistributionDigest(hash, relative, contents) {
+  hash.update(`${Buffer.byteLength(relative, "utf8")}:`);
+  hash.update(relative, "utf8");
+  hash.update(`${contents.length}:`);
+  hash.update(contents);
+}
+
 export async function distributionDigest(root, options = {}) {
   const hash = createHash("sha256");
   const files = await collectDistributionFiles(root, options);
   for (const file of files.sort((left, right) => left.relative.localeCompare(right.relative))) {
-    const contents = await readFile(file.absolute);
-    hash.update(`${Buffer.byteLength(file.relative, "utf8")}:`);
-    hash.update(file.relative, "utf8");
-    hash.update(`${contents.length}:`);
-    hash.update(contents);
+    updateDistributionDigest(hash, file.relative, await readFile(file.absolute));
   }
   return hash.digest("hex");
+}
+
+function invalidBundledProviderSource() {
+  const error = new Error("The bundled local-provider upgrade source could not be verified.");
+  error.code = "DISTRIBUTION_INVALID";
+  return error;
+}
+
+async function readBoundedBundledFile(file, maximumBytes) {
+  const handle = await open(file, DISTRIBUTION_READ_FLAGS);
+  try {
+    const stats = await handle.stat();
+    assertOwned(stats, file);
+    assertSingleLinkRegularFile(stats, file, "Bundled release file");
+    if (stats.size > maximumBytes || (stats.mode & 0o022) !== 0) throw invalidBundledProviderSource();
+    const buffer = Buffer.allocUnsafe(maximumBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, null);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length !== stats.size) throw invalidBundledProviderSource();
+    return buffer.subarray(0, length);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Recheck the same finite release files pinned by the verified Companion bundle. */
+export async function verifyPinnedBundledProviderSource({ sourceRoot, manifestSha256 }) {
+  const sha256Pattern = /^[a-f0-9]{64}$/u;
+  try {
+    if (typeof sourceRoot !== "string" || !path.isAbsolute(sourceRoot) ||
+        path.resolve(sourceRoot) !== sourceRoot || !/\/[^/]+\.app\/Contents\/Resources\/Backend$/u.test(sourceRoot) ||
+        typeof manifestSha256 !== "string" || manifestSha256.length !== 64 || !sha256Pattern.test(manifestSha256) ||
+        await realpath(sourceRoot) !== sourceRoot) throw invalidBundledProviderSource();
+    const names = await readdir(sourceRoot);
+    if (names.some((name) => !ALL_DISTRIBUTION_ENTRIES.has(name))) throw invalidBundledProviderSource();
+    const files = await collectDistributionFiles(sourceRoot, { allowExtraRootEntries: true });
+    if (files.length > 1_025) throw invalidBundledProviderSource();
+    const manifestFile = files.find((entry) => entry.relative === "release-manifest.json");
+    if (!manifestFile) throw invalidBundledProviderSource();
+    const manifestBytes = await readBoundedBundledFile(manifestFile.absolute, 262_144);
+    if (sha256(manifestBytes) !== manifestSha256) throw invalidBundledProviderSource();
+    const manifest = JSON.parse(manifestBytes);
+    if (manifest?.schemaVersion !== 1 || manifest.name !== "pickermux" ||
+        !VERSION_PATTERN.test(manifest.version ?? "") || !Array.isArray(manifest.files) ||
+        manifest.files.length !== files.length - 1) throw invalidBundledProviderSource();
+    const manifestByPath = new Map(manifest.files.map((record) => [record?.path, record]));
+    if (manifestByPath.size !== manifest.files.length) throw invalidBundledProviderSource();
+    const result = createHash("sha256");
+    let bytes = 0;
+    for (const file of files.sort((left, right) => left.relative.localeCompare(right.relative))) {
+      let contents;
+      if (file === manifestFile) {
+        contents = manifestBytes;
+      } else {
+        const record = manifestByPath.get(file.relative);
+        if (!record || !Number.isSafeInteger(record.size) || record.size < 0 || record.size > 4 * 1024 * 1024 ||
+            typeof record.sha256 !== "string" || record.sha256.length !== 64 || !sha256Pattern.test(record.sha256)) {
+          throw invalidBundledProviderSource();
+        }
+        bytes += record.size;
+        if (bytes > 32 * 1024 * 1024) throw invalidBundledProviderSource();
+        contents = await readBoundedBundledFile(file.absolute, record.size);
+        if (contents.length !== record.size || sha256(contents) !== record.sha256) throw invalidBundledProviderSource();
+        if (file.relative === "package.json") {
+          const metadata = JSON.parse(contents);
+          if (metadata?.name !== "pickermux" || metadata.version !== manifest.version) throw invalidBundledProviderSource();
+        }
+      }
+      updateDistributionDigest(result, file.relative, contents);
+    }
+    return { version: manifest.version, sha256: result.digest("hex") };
+  } catch {
+    throw invalidBundledProviderSource();
+  }
 }
 
 async function hardenDistribution(root) {
@@ -760,6 +842,7 @@ export async function setupManagedDistribution({
   processKillImpl,
   beforeControlCommit = async () => undefined,
   afterActivate = async () => undefined,
+  providerUpgrade,
 }) {
   if (typeof activate !== "function") throw new TypeError("Setup requires an activation callback");
   if (currentUid() === 0) {
@@ -768,9 +851,17 @@ export async function setupManagedDistribution({
   const source = path.resolve(sourceRoot);
   const sourceDigest = await distributionDigest(source, { allowExtraRootEntries: true });
   const metadata = await readPickerMuxMetadata(source);
+  if (providerUpgrade && (providerUpgrade.sourceSha256 !== sourceDigest ||
+      providerUpgrade.sourceVersion !== metadata.version || !Buffer.isBuffer(providerUpgrade.installedReceipt))) {
+    throw invalidBundledProviderSource();
+  }
 
   return withInstallationLock(paths, async () => {
     const installed = await validateDistributionInstallation({ paths });
+    if (providerUpgrade && (!installed.installed || !installed.raw.equals(providerUpgrade.installedReceipt) ||
+        compareVersions(metadata.version, installed.receipt.activeVersion) <= 0)) {
+      throw invalidBundledProviderSource();
+    }
     if (!installed.installed) await assertFreshDestination(paths);
     if (
       installed.installed &&
@@ -837,6 +928,9 @@ export async function setupManagedDistribution({
     };
 
     try {
+      if (providerUpgrade && destinationDigest !== providerUpgrade.sourceSha256) {
+        throw invalidBundledProviderSource();
+      }
       await beforeControlCommit();
       if (installed.installed) {
         const confirmed = await validateDistributionInstallation({

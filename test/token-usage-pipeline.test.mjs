@@ -250,6 +250,25 @@ test("Ollama retains usage when combined text exceeds a single observer frame", 
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
 });
 
+test("LM Studio exposes exchange duration separately from native generation time", async (t) => {
+  const proxy = await harness(t);
+  proxy.fixtures.push({ headers: { "content-type": "text/event-stream" }, body: streamBody() });
+  assert.equal((await proxy.send({ stream: true })).status, 200);
+  const [measurement] = (await proxy.performance()).providers;
+  assert.equal(measurement.providerId, "lmstudio");
+  assert.deepEqual({
+    inputTokens: measurement.inputTokens, outputTokens: measurement.outputTokens, totalTokens: measurement.totalTokens,
+  }, counts);
+  assert.ok(Number.isSafeInteger(measurement.requestDurationMs) && measurement.requestDurationMs > 0);
+  assert.equal(measurement.generationDurationMs, undefined);
+  assert.equal((await proxy.send({ model: "remote/example-model" })).status, 200);
+  assert.equal((await proxy.performance()).providers.find((entry) => entry.providerId === "remote").status, "unavailable");
+  proxy.fixtures.push({ body: JSON.stringify({ status: "completed", output: [] }) });
+  assert.equal((await proxy.send()).status, 200);
+  assert.deepEqual((await proxy.performance()).providers.find((entry) => entry.providerId === "lmstudio"),
+    { providerId: "lmstudio", status: "unavailable" });
+});
+
 test("Ollama rejects non-text and non-local routes without contacting the upstream", async (t) => {
   const proxy = await harness(t);
   for (const body of [

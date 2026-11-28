@@ -148,7 +148,10 @@ function probes(overrides = {}) {
 
 test("companion request grammar accepts only named actions with their exact consent", () => {
   for (const action of COMPANION_ACTIONS) {
-    const additional = ["full-refresh", "recover"].includes(action) ? { confirmation: consent } : action === "configuration-apply"
+    const localProvider = { kind: "lmstudio", port: 1234 };
+    const additional = action === "local-provider-preview" ? { localProvider } : action === "local-provider-apply"
+      ? { localProvider, confirmation: { configureLocalProvider: true }, previewToken: "f".repeat(64) }
+      : ["full-refresh", "recover"].includes(action) ? { confirmation: consent } : action === "configuration-apply"
       ? { confirmation: { replaceIntegration: true }, previewToken: "f".repeat(64) } : action === "lmstudio-default-apply"
         ? { confirmation: { enableBundledLmStudio: true }, previewToken: "f".repeat(64) } : action === "integration-deactivate" ? { confirmation: { deactivateIntegration: true } } : action === "uninstall"
         ? { confirmation: { removePickerMux: true, restoreNativeCodex: true, deleteProviderCredentials: true, deleteBackups: true }, previewToken: "f".repeat(64) } : action === "usage-reset"
@@ -704,7 +707,7 @@ test("toggle capability is server-owned and OFF remains possible without provide
     accountCache: async () => ({ status: "refresh-required" }),
     service: async () => ({ status: "stopped" }),
   }) });
-  assert.deepEqual(result.capabilities, ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v1"]);
+  assert.deepEqual(result.capabilities, ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "local-provider-setup-v1", "token-usage-v1"]);
   assert.ok(result.actions.includes("integration-deactivate"));
   assert.equal(JSON.stringify(result).includes(SECRET), false);
   for (const override of [
@@ -817,4 +820,101 @@ test("fresh HOME with no native account cache stays not-installed and cannot byp
   assert.equal(result.issues.some((issue) => issue.code === "update-required"), false);
   assert.deepEqual(result.actions, ["diagnose", "update-check", "configuration-preview"]);
   assert.equal(JSON.stringify(result).includes(SECRET), false);
+});
+
+test("local-provider preview and apply accept only exact loopback settings and explicit consent", () => {
+  const ollama = { kind: "ollama", port: 11434, models: [
+    { id: "gemma3:4b", contextWindow: 4096 },
+    { id: "publisher/gemma3:12b", contextWindow: 8192 },
+  ] };
+  const preview = { localProvider: ollama };
+  const apply = { ...preview, previewToken: "b".repeat(64), confirmation: { configureLocalProvider: true } };
+  assert.deepEqual(parseCompanionRequest(request("local-provider-preview", preview)).localProvider, ollama);
+  assert.deepEqual(parseCompanionRequest(request("local-provider-apply", apply)).localProvider, ollama);
+  assert.deepEqual(parseCompanionRequest(request("local-provider-settings")), {
+    schemaVersion: 1, action: "local-provider-settings",
+  });
+  for (const settings of [
+    { ...ollama, port: 65536 }, { ...ollama, host: "127.0.0.1" },
+    { ...ollama, baseUrl: "http://127.0.0.1:11434" }, { ...ollama, keepAlive: true },
+    { ...ollama, models: [] }, { ...ollama, models: new Array(17).fill(ollama.models[0]) },
+    { ...ollama, models: [{ ...ollama.models[0], contextWindow: 1023 }] },
+    { ...ollama, models: [{ ...ollama.models[0], id: "gemma3:cloud" }] },
+    { ...ollama, models: [{ ...ollama.models[0], id: "gemma3" }] },
+    { ...ollama, models: [ollama.models[0], ollama.models[0]] },
+    { ...ollama, models: [{ ...ollama.models[0], displayName: SECRET }] },
+    { kind: "lmstudio", port: 1234, models: [] }, { kind: "openai", port: 1234 },
+  ]) assert.throws(() => parseCompanionRequest(request("local-provider-preview", { localProvider: settings })), {
+    code: "INVALID_REQUEST",
+  });
+  assert.throws(() => parseCompanionRequest(request("local-provider-apply", {
+    ...apply, confirmation: { configureLocalProvider: "true" },
+  })), { code: "CONFIRMATION_REQUIRED" });
+  assert.throws(() => parseCompanionRequest(request("local-provider-apply", {
+    ...apply, confirmation: { configureLocalProvider: true, force: true },
+  })), { code: "CONFIRMATION_REQUIRED" });
+  assert.throws(() => parseCompanionRequest(request("local-provider-settings", preview)), { code: "INVALID_REQUEST" });
+  assert.throws(() => parseCompanionRequest(request("local-provider-preview", apply)), { code: "INVALID_REQUEST" });
+  const duplicate = request("local-provider-preview", preview).replace('"contextWindow":4096', '"contextWindow":4096,"contextWindow":8192');
+  assert.throws(() => parseCompanionRequest(duplicate), { code: "INVALID_REQUEST" });
+});
+
+test("local-provider status gates mutations and keeps profile details out of polling", async () => {
+  const providerConfiguration = async () => ({
+    status: "external", localProviderKind: "ollama", models: [SECRET], port: 11434,
+  });
+  const active = await collectCompanionStatus({ probes: probes({ providerConfiguration }) });
+  assert.deepEqual(active.providerConfiguration, { status: "external" });
+  assert.equal(active.localProviderKind, "ollama");
+  assert.ok(active.actions.includes("local-provider-settings"));
+  assert.ok(active.actions.includes("local-provider-preview"));
+  assert.ok(active.actions.includes("local-provider-apply"));
+  assert.doesNotMatch(JSON.stringify(active), /11434|PRIVATE_PROMPT/u);
+
+  for (const override of [
+    { desktop: async () => true },
+    { accountCache: async () => ({ status: "refresh-required" }) },
+    { service: async () => ({ status: "stopped" }) },
+    { integration: async () => ({ status: "ollama" }) },
+    { managedConfig: async () => ({ status: "deactivated" }), integration: async () => ({ status: "none" }) },
+    { providerConfiguration: async () => ({ status: "external", localProviderKind: "custom" }) },
+  ]) {
+    const blocked = await collectCompanionStatus({ probes: probes({ providerConfiguration, ...override }) });
+    assert.equal(blocked.actions.includes("local-provider-preview"), false);
+    assert.equal(blocked.actions.includes("local-provider-apply"), false);
+  }
+  const fresh = await collectCompanionStatus({ probes: probes({
+    installation: async () => ({ status: "not-installed" }),
+    managedConfig: async () => ({ status: "not-installed" }),
+    providerConfiguration: async () => ({ status: "not-installed" }),
+    integration: async () => ({ status: "none" }),
+  }) });
+  assert.equal(fresh.localProviderKind, "native-only");
+  assert.ok(fresh.actions.includes("local-provider-settings"));
+  assert.ok(fresh.actions.includes("local-provider-preview"));
+  assert.ok(fresh.actions.includes("local-provider-apply"));
+});
+
+test("local-provider responses project only finite settings and confirmations", () => {
+  const ollama = { kind: "ollama", port: 11434, models: [{ id: "gemma3:4b", contextWindow: 4096 }] };
+  assert.deepEqual(companionSuccess("local-provider-settings", {
+    status: "ready", localProviderKind: "ollama", localProviderProfiles: { ollama }, internal: SECRET,
+  }), {
+    schemaVersion: 1, ok: true, code: "COMPLETE", action: "local-provider-settings",
+    status: "ready", localProviderKind: "ollama", localProviderProfiles: { ollama },
+  });
+  assert.throws(() => companionSuccess("local-provider-settings", {
+    status: "ready", localProviderKind: "ollama",
+    localProviderProfiles: { ollama: { ...ollama, endpoint: SECRET } },
+  }), { code: "ACTION_FAILED" });
+  const preview = {
+    status: "ready", canApply: true, requiresConfirmation: true, previewToken: "b".repeat(64),
+    localProviderKind: "ollama", targetConfig: SECRET,
+  };
+  const projected = companionSuccess("local-provider-preview", preview);
+  assert.doesNotMatch(JSON.stringify(projected), /PRIVATE_PROMPT|targetConfig/u);
+  assert.equal(projected.previewToken, preview.previewToken);
+  assert.throws(() => companionSuccess("local-provider-preview", { ...preview, localProviderKind: "custom" }), {
+    code: "ACTION_FAILED",
+  });
 });

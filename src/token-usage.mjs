@@ -199,11 +199,19 @@ export function projectTokenPerformanceSnapshot(value) {
       continue;
     }
     const counts = tokenCounts(provider.inputTokens, provider.outputTokens, provider.totalTokens);
-    if (!counts || provider.totalTokens === undefined || !isTokenGenerationDuration(provider.generationDurationMs)) return null;
-    providers.push({ providerId: provider.providerId, status: "available", ...counts,
-      generationDurationMs: provider.generationDurationMs });
+    const duration = projectPerformanceDuration(provider);
+    if (!counts || provider.totalTokens === undefined || !duration) return null;
+    providers.push({ providerId: provider.providerId, status: "available", ...counts, ...duration });
   }
   return { schemaVersion: 1, status: value.status, providers };
+}
+
+function projectPerformanceDuration(value) {
+  const generation = Object.hasOwn(value, "generationDurationMs");
+  const request = Object.hasOwn(value, "requestDurationMs");
+  if (generation === request) return null;
+  const field = generation ? "generationDurationMs" : "requestDurationMs";
+  return isTokenGenerationDuration(value[field]) ? { [field]: value[field] } : null;
 }
 
 export function createTokenPerformanceTelemetry() {
@@ -219,8 +227,9 @@ export function createTokenPerformanceTelemetry() {
       }
       const counts = record(value) && value.status === "available"
         ? tokenCounts(value.inputTokens, value.outputTokens, value.totalTokens) : null;
-      providers.set(providerId, counts && isTokenGenerationDuration(value.generationDurationMs)
-        ? { providerId, status: "available", ...counts, generationDurationMs: value.generationDurationMs }
+      const duration = counts ? projectPerformanceDuration(value) : null;
+      providers.set(providerId, duration
+        ? { providerId, status: "available", ...counts, ...duration }
         : { providerId, status: "unavailable" });
       return true;
     },
@@ -248,8 +257,13 @@ export function createTokenUsageObserver({
   let terminalSeen = false;
   let doneSeen = false;
   let candidate = null;
-  let generationDurationMs;
-  let generationDurationSeen = false;
+  let duration;
+  let durationSeen = false;
+  const recordDuration = (field, value) => {
+    if (finished) return;
+    duration = !durationSeen && isTokenGenerationDuration(value) ? { [field]: value } : undefined;
+    durationSeen = true;
+  };
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const maxSseFrameBytes = Math.min(maxBufferedBytes, TOKEN_USAGE_MAX_SSE_FRAME_BYTES);
   const discard = () => {
@@ -314,9 +328,10 @@ export function createTokenUsageObserver({
     // Only a reviewed provider adapter supplies actual model time; observing
     // transport intervals would mislabel buffered/network delivery as decoding.
     generationDuration(value) {
-      if (finished) return;
-      generationDurationMs = !generationDurationSeen && isTokenGenerationDuration(value) ? value : undefined;
-      generationDurationSeen = true;
+      recordDuration("generationDurationMs", value);
+    },
+    requestDuration(value) {
+      recordDuration("requestDurationMs", value);
     },
     headers(statusCode, headers) {
       if (finished || invalid) return;
@@ -382,8 +397,7 @@ export function createTokenUsageObserver({
       } catch {
         candidate = null;
       }
-      const projected = candidate ? { status: "available", ...candidate,
-        ...(generationDurationMs === undefined ? {} : { generationDurationMs }) } : { status: "unavailable" };
+      const projected = candidate ? { status: "available", ...candidate, ...duration } : { status: "unavailable" };
       buffered = "";
       chunks = [];
       candidate = null;

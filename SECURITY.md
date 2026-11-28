@@ -100,6 +100,14 @@ request from text messages and bounded generation controls. The route
 always has text-only authority, with fixed, redacted errors for unsupported
 responses. Token telemetry carries only counts and a generation duration.
 
+The menu's local provider selector accepts a provider kind, a loopback port,
+and bounded Ollama model entries. It stores both reviewed presets in the
+private service configuration and routes only the active preset. Preview
+receipts bind the intended settings and exact installation state. A switch
+that upgrades an older backend also binds the older installation receipt
+and the exact, manifest-pinned source bundled with the newer app. The same
+transaction verifies those bindings before committing the switch.
+
 The experimental `mlx-chat-completions` kind has a separate reviewed contract.
 It accepts only an explicit loopback endpoint and singleton allowlist, checks
 the launcher's enforced context and managed profile digest against configuration,

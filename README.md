@@ -24,7 +24,7 @@ recovery after Codex updates. LM Studio is the default provider.
   </tr>
 </table>
 
-*Left: current app rendered with synthetic usage. Right: Codex picker screenshot.*
+*Left: PickerMux 0.30.0 preview with synthetic usage. Right: Codex picker screenshot.*
 
 [![36-second English explainer of routing and certified tools, with synthetic examples and no audio](assets/demo/pickermux-explainer-en.gif)](assets/demo/pickermux-explainer-en.mp4)
 
@@ -42,14 +42,16 @@ or LM Studio.
   [Install Node.js](https://nodejs.org/en/download) separately.
 - A [supported provider](docs/CONFIGURATION.md#supported-provider-kinds) with
   an available model. For LM Studio, start its server and load at least one
-  LLM. For Ollama, open the desktop app with a local model installed.
+  LLM. For Ollama, run the local server from the desktop app or the CLI with
+  a local model installed.
 
 ## Install
 
 1. Open the DMG and drag **PickerMux.app** to **Applications**.
 2. Eject the image and open PickerMux from Applications.
 3. Fully quit Codex with **Command-Q** and keep your provider models available.
-4. Turn on **Use PickerMux in Codex**.
+4. Turn on **Use PickerMux in Codex** for the default LM Studio setup. To
+   start with Ollama, choose it under **Config → Local provider**.
 5. Wait for setup, reopen Codex, and select a provider model.
 
 Enabling the switch authorizes installation and live certification prompts.
@@ -60,6 +62,10 @@ For an update, quit PickerMux, replace its app from the new DMG, and reopen it.
 Then fully quit Codex and confirm the offered backend upgrade, or use
 **Config → Update installed backend…**. App and backend versions are separate;
 the backend upgrade preserves provider settings.
+
+To switch from an older active local setup, use **Config → Local provider**
+in the new app. Confirming the preset can update the backend and publish the
+new provider in the same operation. Keep the selected server running.
 
 If Codex settings changed while PickerMux was off and the older backend
 reports an integration conflict, use **Config → Update installed backend…**
@@ -130,24 +136,26 @@ A full refresh asks for confirmation before its two graceful Codex quits and
 recovery sequence. Unavailable actions explain their prerequisites. After a
 Codex update, follow the offered repair guidance.
 
-**Token usage** shows provider-reported Input, Output, and Total for **Last
-model request** and **Since reset**. Counts survive restarts and backend
-upgrades. **Config → Token usage → Reset accumulated counts…** clears totals
-and retains the last request. Missing counts remain unavailable; **Output
-speed** appears only with a matching measurement. Provider ID `kolibri` is
-hidden from the app's usage rows. [Token details](docs/MACOS_COMPANION.md#token-usage).
+**Token usage** shows input and output proportions and exact counts for
+**Last model request** and **Since reset**. Ollama’s **Output speed** measures
+generation. LM Studio’s **Request rate** measures output tokens per second
+across the full provider request. Counts survive restarts and backend
+upgrades. **Config → Token usage → Reset accumulated counts…** clears the
+accumulated totals and retains the latest request.
+[Token details](docs/MACOS_COMPANION.md#token-usage).
 
-## Use Ollama Desktop
+## Switch between LM Studio and Ollama
 
-PickerMux sends local Ollama requests through Ollama’s native `/api/chat`
-endpoint. It uses Ollama’s reported input and output counts for **Token
-usage** and shows **Output speed** in tokens per second when Ollama supplies
-generation timing. The Ollama adapter supports text chat.
+In PickerMux 0.50.0, fully quit Codex, open **Config → Local provider**, and
+choose **LM Studio** or **Ollama**. Review the local port and, for Ollama,
+enter the exact installed model tags and their context setting. Confirm the
+change, reopen Codex, and select the model in the picker.
 
-Use a backend that includes the Ollama adapter. Keep Ollama Desktop running,
-choose the local model tags to include, and activate them through the
-PickerMux CLI. See
-[Ollama setup and switching from LM Studio](docs/CONFIGURATION.md#ollama-desktop).
+LM Studio uses `/v1/responses` on port 1234 by default. Ollama text chat uses
+`/api/chat` on port 11434 by default. Ollama Desktop and `ollama serve` expose
+the same local API. PickerMux remembers both provider presets and uses the
+one you applied. Use a custom configuration for multiple external providers.
+[Provider setup](docs/CONFIGURATION.md#local-provider-presets).
 
 ## Optional providers and voice
 

@@ -66,6 +66,81 @@ final class ProtocolTests: XCTestCase {
     }
   }
 
+  func testLocalProviderSetupAdvertisesOnlyItsFiniteActionsAndStatus() throws {
+    let capabilities = ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1",
+                        "local-provider-setup-v1", "token-usage-v1"]
+    let fields: [String: Any] = [
+      "capabilities": capabilities, "providerConfiguration": ["status": "external"],
+      "localProviderKind": "ollama", "tokenUsage": ["schemaVersion": 1, "status": "unavailable", "providers": []],
+      "actions": ["local-provider-settings", "local-provider-preview", "local-provider-apply"],
+    ]
+    let value = try CompanionSnapshot.decode(snapshot(fields))
+    XCTAssertTrue(value.supportsLocalProviderSetup)
+    XCTAssertEqual(value.localProviderKind?.provider, .ollama)
+    XCTAssertEqual(value.allowingOnly([.localProviderPreview]).actions, [])
+
+    for changed in [
+      ["capabilities": Array(capabilities.dropLast(2)) + ["token-usage-v1", "local-provider-setup-v1"]],
+      ["localProviderKind": "custom"], ["localProviderKind": "future"],
+      ["actions": ["local-provider-apply"]], ["localProviderProfiles": ["ollama": [:]]],
+    ] as [[String: Any]] {
+      XCTAssertThrowsError(try CompanionSnapshot.decode(snapshot(fields.merging(changed) { _, new in new })))
+    }
+  }
+
+  func testLocalProviderConsentAndResponseUseExactSettings() throws {
+    let token = String(repeating: "1", count: 64)
+    let models = [LocalProviderModel(id: "gemma3:4b", contextWindow: 4096)]
+    let profile = LocalProviderProfile(kind: .ollama, port: 11434, models: models)
+    let request = try XCTUnwrap(JSONSerialization.jsonObject(with:
+      actionRequest(.localProviderApply, confirmed: true, previewToken: token, localProvider: profile)) as? [String: Any])
+    XCTAssertEqual(request["confirmation"] as? [String: Bool], ["configureLocalProvider": true])
+    XCTAssertEqual(request["previewToken"] as? String, token)
+    let encodedProfile = try XCTUnwrap(request["localProvider"] as? [String: Any])
+    XCTAssertEqual(encodedProfile["kind"] as? String, "ollama")
+    XCTAssertEqual(encodedProfile["port"] as? Int, 11434)
+    XCTAssertThrowsError(try actionRequest(.localProviderApply, previewToken: token, localProvider: profile))
+    XCTAssertThrowsError(try actionRequest(.localProviderPreview, confirmed: true, localProvider: profile))
+    XCTAssertThrowsError(try actionRequest(.localProviderSettings, localProvider: profile))
+    for bad in [
+      LocalProviderProfile(kind: .ollama, port: 11434, models: models + models),
+      LocalProviderProfile(kind: .ollama, port: 11434, models: [.init(id: "gemma3:cloud", contextWindow: 4096)]),
+      LocalProviderProfile(kind: .lmstudio, port: 0),
+      LocalProviderProfile(kind: .lmstudio, port: 1234, models: models),
+    ] {
+      XCTAssertThrowsError(try actionRequest(.localProviderPreview, localProvider: bad))
+    }
+
+    func decode(_ fields: [String: Any]) throws -> CompanionResult {
+      try CompanionResult.decode(JSONSerialization.data(withJSONObject: [
+        "schemaVersion": 1, "ok": true, "code": "COMPLETE", "data": fields,
+      ]))
+    }
+    let settings: [String: Any] = [
+      "action": "local-provider-settings", "status": "ready", "localProviderKind": "ollama",
+      "localProviderProfiles": ["ollama": encodedProfile, "lmstudio": ["kind": "lmstudio", "port": 1234]],
+    ]
+    let settingsResult = try XCTUnwrap(decode(settings).localProviderSettings)
+    XCTAssertEqual(settingsResult.profile(.ollama), profile)
+    XCTAssertEqual(settingsResult.profile(.lmstudio)?.port, 1234)
+    XCTAssertThrowsError(try decode(settings.merging(["localProviderProfiles": ["lmstudio": encodedProfile]]) { _, new in new }))
+
+    let preview: [String: Any] = [
+      "action": "local-provider-preview", "status": "ready", "canApply": true, "requiresConfirmation": true,
+      "localProviderKind": "ollama", "previewToken": token,
+    ]
+    XCTAssertEqual(try decode(preview).localProviderPreview?.localProviderKind, .ollama)
+    XCTAssertThrowsError(try decode(preview.merging(["path": "/private/provider-config"]) { _, new in new }))
+    XCTAssertThrowsError(try decode(preview.merging(["requiresConfirmation": false]) { _, new in new }))
+
+    let apply: [String: Any] = [
+      "action": "local-provider-apply", "status": "applied", "updated": true, "restartRequired": true,
+      "localProviderKind": "ollama", "version": "0.50.0",
+    ]
+    XCTAssertEqual(try decode(apply).localProviderApply?.version, "0.50.0")
+    XCTAssertThrowsError(try decode(apply.merging(["restartRequired": false]) { _, new in new }))
+  }
+
   func testLMStudioSetupRequiresExactPreviewReceiptAndConsent() throws {
     let token = String(repeating: "c", count: 64)
     let preview: [String: Any] = [

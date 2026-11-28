@@ -1395,6 +1395,7 @@ function relayUpstream({
   mlxResponse,
   ollamaResponse,
   tokenUsageObserver,
+  measureRequestDuration = false,
 }) {
   return new Promise((resolve) => {
     // Body decoding and admission can await work before these listeners exist.
@@ -1481,6 +1482,7 @@ function relayUpstream({
     };
 
     const transport = target.protocol === "https:" ? transports.https : transports.http;
+    const requestStarted = measureRequestDuration ? performance.now() : undefined;
     const upstreamRequest = transport.request(
       target,
       {
@@ -1739,6 +1741,11 @@ function relayUpstream({
         response.on("drain", () => incoming.resume());
         incoming.once("end", () => {
           if (settled || terminating) return;
+          if (requestStarted !== undefined) {
+            // The Responses endpoint has no provider decode duration. Keep
+            // the monotonic exchange time distinct from generation time.
+            tokenUsageObserver.requestDuration(Math.max(1, Math.round(performance.now() - requestStarted)));
+          }
           try {
             if (transformMode === "review-buffer") {
               writeChunk(validateNativeReviewResponse(
@@ -2170,6 +2177,8 @@ export function createResponsesProxy({
           mlxResponse,
           ollamaResponse,
           tokenUsageObserver,
+          measureRequestDuration: tokenUsageObserver !== undefined && route.providerKind === "lmstudio-responses" &&
+            path === "/v1/responses" && compactionResponse === undefined,
         });
       } catch (error) {
         tokenUsageObserver?.finish();

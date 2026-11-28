@@ -25,6 +25,9 @@ public enum CompanionAction: String, Codable, CaseIterable {
   case configurationApply = "configuration-apply"
   case lmStudioDefaultPreview = "lmstudio-default-preview"
   case lmStudioDefaultApply = "lmstudio-default-apply"
+  case localProviderSettings = "local-provider-settings"
+  case localProviderPreview = "local-provider-preview"
+  case localProviderApply = "local-provider-apply"
   case integrationDeactivate = "integration-deactivate"
   case usageReset = "usage-reset"
   case uninstallPreview = "uninstall-preview"
@@ -44,6 +47,9 @@ public enum CompanionAction: String, Codable, CaseIterable {
     case .configurationApply: return "Install and enable PickerMux…"
     case .lmStudioDefaultPreview: return "Review LM Studio model setup"
     case .lmStudioDefaultApply: return "Enable LM Studio models…"
+    case .localProviderSettings: return "Read local provider settings"
+    case .localProviderPreview: return "Review local provider"
+    case .localProviderApply: return "Apply local provider"
     case .integrationDeactivate: return "Turn off PickerMux in Codex…"
     case .usageReset: return "Reset accumulated counts…"
     case .uninstallPreview: return "Review complete removal"
@@ -53,7 +59,7 @@ public enum CompanionAction: String, Codable, CaseIterable {
 
   public var timeout: TimeInterval {
     switch self {
-    case .certify, .update, .configurationApply, .lmStudioDefaultApply: return 3600
+    case .certify, .update, .configurationApply, .lmStudioDefaultApply, .localProviderApply: return 3600
     case .recover, .fullRefresh, .refresh, .integrationDeactivate, .uninstall: return 600
     default: return 45
     }
@@ -103,12 +109,14 @@ public struct CompanionSnapshot: Decodable {
   public let actions: [CompanionAction]
   public let issues: [CompanionIssue]
   public let providerConfiguration: ProviderConfiguration?
+  public let localProviderKind: LocalProviderStatus?
   public let tokenUsage: TokenUsageSnapshot?
   public let tokenPerformance: TokenPerformanceSnapshot?
   public var usesBundledBackend = false
 
   public var supportsNativeUninstall: Bool { capabilities.contains("native-uninstall-v1") }
   public var supportsNativeOnlyLMStudioSetup: Bool { capabilities.contains("native-only-lmstudio-setup-v1") }
+  public var supportsLocalProviderSetup: Bool { capabilities.contains("local-provider-setup-v1") }
   public var supportsTokenUsage: Bool { capabilities.contains("token-usage-v1") || capabilities.contains("token-usage-v2") }
   public var supportsTokenUsageReset: Bool { capabilities.contains("token-usage-reset-v1") }
   public var supportsTokenPerformance: Bool { capabilities.contains("token-performance-v1") }
@@ -116,7 +124,7 @@ public struct CompanionSnapshot: Decodable {
   enum CodingKeys: String, CodingKey {
     case schemaVersion, capabilities, version, state, desktop, installation, managedConfig,
          service, compatibility, accountCache, recovery, integration, actions, issues, providerConfiguration,
-         tokenUsage, tokenPerformance
+         tokenUsage, tokenPerformance, localProviderKind
   }
 
   public var transitionIdentity: String {
@@ -128,10 +136,13 @@ public struct CompanionSnapshot: Decodable {
     if bundledBackend || filteredActions.contains(.lmStudioDefaultPreview) != filteredActions.contains(.lmStudioDefaultApply) {
       filteredActions.removeAll { [.lmStudioDefaultPreview, .lmStudioDefaultApply].contains($0) }
     }
+    if filteredActions.contains(.localProviderPreview) != filteredActions.contains(.localProviderApply) {
+      filteredActions.removeAll { [.localProviderPreview, .localProviderApply].contains($0) }
+    }
     var filtered = CompanionSnapshot(schemaVersion: schemaVersion, capabilities: capabilities, version: version, state: state, desktop: desktop,
       installation: installation, managedConfig: managedConfig, service: service, compatibility: compatibility,
       accountCache: accountCache, recovery: recovery, integration: integration,
-      actions: filteredActions, issues: issues, providerConfiguration: providerConfiguration,
+      actions: filteredActions, issues: issues, providerConfiguration: providerConfiguration, localProviderKind: localProviderKind,
       tokenUsage: tokenUsage, tokenPerformance: tokenPerformance)
     filtered.usesBundledBackend = bundledBackend
     return filtered
@@ -140,7 +151,7 @@ public struct CompanionSnapshot: Decodable {
   public static func decode(_ data: Data) throws -> CompanionSnapshot {
     guard data.count <= 262144,
           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          Set(object.keys).subtracting(["providerConfiguration", "tokenUsage", "tokenPerformance"]) == Set(["schemaVersion", "capabilities", "version", "state", "desktop", "installation", "managedConfig", "service", "compatibility", "accountCache", "recovery", "integration", "actions", "issues"]),
+          Set(object.keys).subtracting(["providerConfiguration", "tokenUsage", "tokenPerformance", "localProviderKind"]) == Set(["schemaVersion", "capabilities", "version", "state", "desktop", "installation", "managedConfig", "service", "compatibility", "accountCache", "recovery", "integration", "actions", "issues"]),
           let value = try? JSONDecoder().decode(CompanionSnapshot.self, from: data),
           value.schemaVersion == 1,
           [["integration-toggle-v1"], ["integration-toggle-v1", "native-uninstall-v1"],
@@ -149,7 +160,10 @@ public struct CompanionSnapshot: Decodable {
            ["integration-toggle-v1", "token-usage-v2", "token-usage-reset-v1"],
            ["integration-toggle-v1", "native-uninstall-v1", "token-usage-v2", "token-usage-reset-v1"],
            ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v1"],
-           ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v2", "token-usage-reset-v1"]].contains(value.capabilities.filter { $0 != "token-performance-v1" }),
+           ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v2", "token-usage-reset-v1"]].contains(value.capabilities.filter { !["token-performance-v1", "local-provider-setup-v1"].contains($0) }),
+          (!value.supportsLocalProviderSetup || value.capabilities.count >= 5 &&
+            Array(value.capabilities.prefix(4)) == ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "local-provider-setup-v1"] &&
+            value.capabilities.filter { $0 == "local-provider-setup-v1" }.count == 1),
           (!value.supportsTokenPerformance || (value.supportsTokenUsage &&
             value.capabilities.last == "token-performance-v1" && value.capabilities.filter { $0 == "token-performance-v1" }.count == 1)),
           value.supportsTokenUsage == (value.tokenUsage != nil),
@@ -157,6 +171,11 @@ public struct CompanionSnapshot: Decodable {
           value.supportsTokenPerformance == (value.tokenPerformance != nil),
           object["tokenPerformance"] == nil || value.tokenPerformance != nil,
           value.supportsNativeOnlyLMStudioSetup == (value.providerConfiguration != nil),
+          value.supportsLocalProviderSetup == (value.localProviderKind != nil),
+          object["localProviderKind"] == nil || value.localProviderKind != nil,
+          value.actions.contains(.localProviderPreview) == value.actions.contains(.localProviderApply),
+          value.supportsLocalProviderSetup || !value.actions.contains(where: { [.localProviderSettings, .localProviderPreview, .localProviderApply].contains($0) }),
+          !value.actions.contains(.localProviderPreview) || (value.localProviderKind != .custom && value.localProviderKind != .unknown),
           object["providerConfiguration"] == nil || value.providerConfiguration != nil,
           object["providerConfiguration"] == nil || ((object["providerConfiguration"] as? [String: Any]).map { Set($0.keys) == Set(["status"]) } == true),
           (isVersion(value.version) || value.version == "unknown"),
@@ -283,6 +302,9 @@ public struct CompanionResult: Decodable {
   public let preview: ConfigurationPreview?
   public let lmStudioDefaultPreview: LMStudioDefaultPreview?
   public let lmStudioDefaultApply: LMStudioDefaultApplyCompletion?
+  public let localProviderSettings: LocalProviderSettings?
+  public let localProviderPreview: LocalProviderPreview?
+  public let localProviderApply: LocalProviderApplyCompletion?
   public let update: UpdateStatus?
   public let uninstallPreview: UninstallPreview?
   public let uninstallCompletion: UninstallCompletion?
@@ -307,6 +329,12 @@ public struct CompanionResult: Decodable {
       try? container.decode(LMStudioDefaultPreview.self, forKey: .data) : nil
     lmStudioDefaultApply = resultAction == CompanionAction.lmStudioDefaultApply.rawValue ?
       try? container.decode(LMStudioDefaultApplyCompletion.self, forKey: .data) : nil
+    localProviderSettings = resultAction == CompanionAction.localProviderSettings.rawValue ?
+      try? container.decode(LocalProviderSettings.self, forKey: .data) : nil
+    localProviderPreview = resultAction == CompanionAction.localProviderPreview.rawValue ?
+      try? container.decode(LocalProviderPreview.self, forKey: .data) : nil
+    localProviderApply = resultAction == CompanionAction.localProviderApply.rawValue ?
+      try? container.decode(LocalProviderApplyCompletion.self, forKey: .data) : nil
     update = try? container.decode(UpdateStatus.self, forKey: .data)
     let candidate = try? container.decode(UninstallPreview.self, forKey: .data)
     uninstallPreview = candidate?.status == "ready" ? candidate : nil
@@ -327,6 +355,15 @@ public struct CompanionResult: Decodable {
     else { throw CompanionFailure.incompatibleProtocol }
     if let fields = object["data"] as? [String: Any], let action = fields["action"] as? String {
       guard CompanionAction(rawValue: action) != nil else { throw CompanionFailure.incompatibleProtocol }
+      switch CompanionAction(rawValue: action) {
+      case .localProviderSettings:
+        guard value.ok, value.localProviderSettings?.matchesProtocolFields(fields) == true else { throw CompanionFailure.incompatibleProtocol }
+      case .localProviderPreview:
+        guard value.ok, value.localProviderPreview?.matchesProtocolFields(fields) == true else { throw CompanionFailure.incompatibleProtocol }
+      case .localProviderApply:
+        guard value.ok, value.localProviderApply?.matchesProtocolFields(fields) == true else { throw CompanionFailure.incompatibleProtocol }
+      default: break
+      }
     }
     if let fields = object["data"] as? [String: Any], fields["status"] as? String == "applied" {
       guard fields["action"] as? String != nil else { throw CompanionFailure.incompatibleProtocol }
@@ -422,8 +459,22 @@ public struct CompanionResult: Decodable {
   }
 }
 
-public func actionRequest(_ action: CompanionAction, confirmed: Bool = false, previewToken: String? = nil) throws -> Data {
+public func actionRequest(_ action: CompanionAction, confirmed: Bool = false, previewToken: String? = nil,
+                          localProvider: LocalProviderProfile? = nil) throws -> Data {
   var object: [String: Any] = ["schemaVersion": 1, "action": action.rawValue]
+  if [.localProviderPreview, .localProviderApply].contains(action) {
+    guard let localProvider, localProvider.isValid else { throw CompanionFailure.incompatibleProtocol }
+    object["localProvider"] = localProvider.requestFields
+    if action == .localProviderApply {
+      guard confirmed, let previewToken, validLocalProviderPreviewToken(previewToken) else { throw CompanionFailure.incompatibleProtocol }
+      object["confirmation"] = ["configureLocalProvider": true]
+      object["previewToken"] = previewToken
+    } else if confirmed || previewToken != nil {
+      throw CompanionFailure.incompatibleProtocol
+    }
+  } else if localProvider != nil || (action == .localProviderSettings && (confirmed || previewToken != nil)) {
+    throw CompanionFailure.incompatibleProtocol
+  }
   if action == .recover || action == .fullRefresh {
     guard confirmed else { throw CompanionFailure.incompatibleProtocol }
     object["confirmation"] = ["quitCodexTwice": true, "interruptTasks": true, "invalidateCompaction": true]

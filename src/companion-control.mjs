@@ -5,6 +5,7 @@ import { promisify, TextDecoder } from "node:util";
 
 import { inspectCodexAccountCache } from "./account-cache.mjs";
 import { loadCompanionServiceConfig, readCompanionPrivateFile } from "./companion-config.mjs";
+import { LOCAL_PROVIDER_PROFILE_MAX_MODELS } from "./bridge-config.mjs";
 import { getBridgeServiceStatus } from "./bridge-runtime.mjs";
 import { loadBundledCatalog, loadCodexClientVersion } from "./catalog.mjs";
 import { checkCurrentCompatibility } from "./compatibility-manifest.mjs";
@@ -13,6 +14,13 @@ import { isCodexDesktopRunning } from "./codex-desktop-state.mjs";
 import { validateDistributionInstallation } from "./distribution-installer.mjs";
 import { FULL_REFRESH_PHASES, readFullRefreshCheckpoint } from "./full-refresh.mjs";
 import { BUNDLED_LMSTUDIO_SETUP_CHANGES, providerConfigurationStatus } from "./native-only-setup.mjs";
+import {
+  LOCAL_PROVIDER_CONFIGURATIONS,
+  LOCAL_PROVIDER_KINDS,
+  LOCAL_PROVIDER_SETUP_CAPABILITY,
+  localProviderConfigurationKind,
+  projectLocalProviderSelection,
+} from "./local-provider-setup.mjs";
 import { readPickerMuxMetadata } from "./version.mjs";
 import { isTokenUsageResetTime, projectTokenPerformanceSnapshot, projectTokenUsageSnapshot } from "./token-usage.mjs";
 import { createUsageStore } from "./usage-store.mjs";
@@ -35,6 +43,9 @@ export const COMPANION_ACTIONS = Object.freeze([
   "configuration-apply",
   "lmstudio-default-preview",
   "lmstudio-default-apply",
+  "local-provider-settings",
+  "local-provider-preview",
+  "local-provider-apply",
   "integration-deactivate",
   "uninstall-preview",
   "uninstall",
@@ -191,7 +202,7 @@ function parseUniqueJson(text) {
     throw requestError();
   }
   function value(depth) {
-    if (depth > 3) throw requestError();
+    if (depth > 4) throw requestError();
     whitespace();
     if (text[offset] === '"') return string();
     if (text[offset] === "{") {
@@ -208,6 +219,21 @@ function parseUniqueJson(text) {
         whitespace();
         const delimiter = text[offset++];
         if (delimiter === "}") return record;
+        if (delimiter !== ",") throw requestError();
+        whitespace();
+      }
+      throw requestError();
+    }
+    if (text[offset] === "[") {
+      offset += 1;
+      whitespace();
+      const list = [];
+      if (text[offset] === "]") { offset += 1; return list; }
+      while (offset < text.length && list.length < LOCAL_PROVIDER_PROFILE_MAX_MODELS) {
+        list.push(value(depth + 1));
+        whitespace();
+        const delimiter = text[offset++];
+        if (delimiter === "]") return list;
         if (delimiter !== ",") throw requestError();
         whitespace();
       }
@@ -237,9 +263,12 @@ export function parseCompanionRequest(input) {
   let text;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw requestError(); }
   const request = parseUniqueJson(text);
-  if (!exactKeys(request, ["schemaVersion", "action", "confirmation", "previewToken"], ["schemaVersion", "action"])) throw requestError();
+  if (!exactKeys(request, ["schemaVersion", "action", "confirmation", "previewToken", "localProvider"], ["schemaVersion", "action"])) throw requestError();
   if (request.schemaVersion !== COMPANION_SCHEMA_VERSION) throw requestError("UNSUPPORTED_SCHEMA");
   if (!COMPANION_ACTIONS.includes(request.action)) throw requestError();
+  const localProviderAction = ["local-provider-preview", "local-provider-apply"].includes(request.action);
+  const localProvider = localProviderAction ? projectLocalProviderSelection(request.localProvider) : undefined;
+  if (localProviderAction ? !localProvider : Object.hasOwn(request, "localProvider")) throw requestError();
   if (["full-refresh", "recover"].includes(request.action)) {
     const keys = ["quitCodexTwice", "interruptTasks", "invalidateCompaction"];
     if (!exactKeys(request.confirmation, keys, keys) || keys.some((key) => request.confirmation[key] !== true)) {
@@ -255,6 +284,10 @@ export function parseCompanionRequest(input) {
         request.confirmation.enableBundledLmStudio !== true) {
       throw requestError("CONFIRMATION_REQUIRED");
     }
+    if (typeof request.previewToken !== "string" || !PREVIEW_TOKEN_PATTERN.test(request.previewToken)) throw requestError();
+  } else if (request.action === "local-provider-apply") {
+    if (!exactKeys(request.confirmation, ["configureLocalProvider"], ["configureLocalProvider"]) ||
+        request.confirmation.configureLocalProvider !== true) throw requestError("CONFIRMATION_REQUIRED");
     if (typeof request.previewToken !== "string" || !PREVIEW_TOKEN_PATTERN.test(request.previewToken)) throw requestError();
   } else if (request.action === "integration-deactivate") {
     if (!exactKeys(request.confirmation, ["deactivateIntegration"], ["deactivateIntegration"]) || request.confirmation.deactivateIntegration !== true) {
@@ -272,12 +305,13 @@ export function parseCompanionRequest(input) {
   } else if (Object.hasOwn(request, "confirmation")) {
     throw requestError();
   }
-  if (!["configuration-apply", "lmstudio-default-apply", "uninstall"].includes(request.action) && Object.hasOwn(request, "previewToken")) throw requestError();
+  if (!["configuration-apply", "lmstudio-default-apply", "local-provider-apply", "uninstall"].includes(request.action) && Object.hasOwn(request, "previewToken")) throw requestError();
   return {
     schemaVersion: COMPANION_SCHEMA_VERSION,
     action: request.action,
     ...(request.confirmation === undefined ? {} : { confirmation: { ...request.confirmation } }),
     ...(request.previewToken === undefined ? {} : { previewToken: request.previewToken }),
+    ...(localProvider === undefined ? {} : { localProvider }),
   };
 }
 
@@ -352,7 +386,7 @@ export async function collectCompanionStatus({ probes = {}, probeTimeoutMs = 5_0
   const observed = await Promise.allSettled(names.map((name) => boundedProbe(probes[name], probeTimeoutMs)));
   const snapshot = {
     schemaVersion: COMPANION_SCHEMA_VERSION,
-    capabilities: ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v1"],
+    capabilities: ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", LOCAL_PROVIDER_SETUP_CAPABILITY, "token-usage-v1"],
     version: "unknown",
     state: "degraded",
     tokenUsage: { schemaVersion: 1, status: "unavailable", providers: [] },
@@ -394,6 +428,13 @@ export async function collectCompanionStatus({ probes = {}, probeTimeoutMs = 5_0
       else status = name === "installation" ? "invalid" : "unknown";
     }
     snapshot[name] = { status };
+    if (name === "providerConfiguration") {
+      snapshot.localProviderKind = ["not-installed", "native-only"].includes(status)
+        ? "native-only"
+        : status === "external" && [...LOCAL_PROVIDER_KINDS, "custom"].includes(raw?.localProviderKind)
+          ? raw.localProviderKind
+          : "unknown";
+    }
     if (name === "service" && status === "running" && raw?.healthy === true) {
       // Only the instance-attested health payload may supply usage. Rebuild
       // its numeric projection so capability coordinates and provider content
@@ -463,13 +504,23 @@ export async function collectCompanionStatus({ probes = {}, probeTimeoutMs = 5_0
     snapshot.providerConfiguration.status === "native-only") {
     snapshot.actions.push("lmstudio-default-preview", "lmstudio-default-apply");
   }
+  const freshLocalSetup = notInstalled && snapshot.providerConfiguration.status === "not-installed" &&
+    snapshot.integration.status === "none" && knownRecovery;
+  const activeLocalSettings = installed && healthyConfig && snapshot.integration.status === "pickermux" &&
+    !configurationConflict && LOCAL_PROVIDER_CONFIGURATIONS.includes(snapshot.localProviderKind);
+  if (freshLocalSetup || activeLocalSettings) snapshot.actions.push("local-provider-settings");
+  const canSetLocal = freshLocalSetup ||
+    (activeLocalSettings && ready && snapshot.localProviderKind !== "custom");
+  if (canSetLocal && snapshot.desktop.status === "stopped" && snapshot.accountCache.status === "ready") {
+    snapshot.actions.push("local-provider-preview", "local-provider-apply");
+  }
   if (installed && snapshot.desktop.status === "stopped" && knownRecovery && !configurationConflict &&
     ((healthyConfig && snapshot.integration.status === "pickermux") || (paused && !pausedWithEdits))) {
     snapshot.actions.push("uninstall-preview", "uninstall");
   }
   snapshot.issues = issues;
   if (snapshot.tokenUsage.schemaVersion === 2) {
-    snapshot.capabilities = ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", "token-usage-v2", "token-usage-reset-v1"];
+    snapshot.capabilities = ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1", LOCAL_PROVIDER_SETUP_CAPABILITY, "token-usage-v2", "token-usage-reset-v1"];
     if (installed && knownRecovery && durableResetAvailable) snapshot.actions.push("usage-reset");
   }
   if (snapshot.tokenPerformance) snapshot.capabilities.push("token-performance-v1");
@@ -496,9 +547,14 @@ export function createCompanionReadOnlyProbes({ paths, distributionPaths, fullRe
     metadata: () => readPickerMuxMetadata(),
     desktop: () => isCodexDesktopRunning({ execFileImpl: executeReadOnlyProbe }),
     installation,
-    providerConfiguration: async () => (await installation()).installed === true
-      ? providerConfigurationStatus(await loadConfig())
-      : { status: "not-installed" },
+    providerConfiguration: async () => {
+      if ((await installation()).installed !== true) return { status: "not-installed" };
+      const configuration = await loadConfig();
+      return {
+        ...providerConfigurationStatus(configuration),
+        localProviderKind: localProviderConfigurationKind(configuration),
+      };
+    },
     tokenUsage: async () => {
       if ((await installation()).installed !== true) return null;
       const store = createUsageStore({ directory: path.join(distributionPaths.applicationDirectory, "usage") });
@@ -596,6 +652,35 @@ export function companionSuccess(action, result = {}) {
     }
     if (["configuration-preview", "lmstudio-default-preview"].includes(action) &&
       typeof result?.previewToken === "string" && PREVIEW_TOKEN_PATTERN.test(result.previewToken)) response.previewToken = result.previewToken;
+  }
+  if (action === "local-provider-settings") {
+    const profiles = result?.localProviderProfiles;
+    if (result?.status !== "ready" || !LOCAL_PROVIDER_CONFIGURATIONS.includes(result.localProviderKind) ||
+        !exactKeys(profiles, LOCAL_PROVIDER_KINDS)) throw requestError("ACTION_FAILED");
+    const projected = Object.fromEntries(Object.entries(profiles).map(([kind, value]) => {
+      const profile = projectLocalProviderSelection(value);
+      if (profile?.kind !== kind) throw requestError("ACTION_FAILED");
+      return [kind, profile];
+    }));
+    response.status = "ready";
+    response.localProviderKind = result.localProviderKind;
+    response.localProviderProfiles = projected;
+  }
+  if (action === "local-provider-preview") {
+    if (result?.status !== "ready" || result.canApply !== true || result.requiresConfirmation !== true ||
+      !LOCAL_PROVIDER_KINDS.includes(result.localProviderKind) ||
+      !PREVIEW_TOKEN_PATTERN.test(result.previewToken ?? "")) throw requestError("ACTION_FAILED");
+    response.status = "ready";
+    response.canApply = true;
+    response.requiresConfirmation = true;
+    response.localProviderKind = result.localProviderKind;
+    response.previewToken = result.previewToken;
+  }
+  if (action === "local-provider-apply") {
+    if (result?.status !== "applied" || result.updated !== true || result.restartRequired !== true ||
+      !LOCAL_PROVIDER_KINDS.includes(result.localProviderKind)) throw requestError("ACTION_FAILED");
+    response.status = "applied";
+    response.localProviderKind = result.localProviderKind;
   }
   if (action === "integration-deactivate" && result?.status === "deactivated") response.status = "deactivated";
   if (action === "usage-reset") {

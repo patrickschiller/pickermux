@@ -74,9 +74,9 @@ manifest alone does not mean that Codex was updated.
 Setup needs Codex fully closed, its account model cache matching the installed
 client, and loaded external models at the configured provider. The default
 provider is LM Studio. If the app reports a provider unavailable, start its
-server. If it reports no loaded models, load a model before retrying. To use
-Ollama Desktop, install its local models and activate the
-[custom Ollama configuration](CONFIGURATION.md#ollama-desktop) through the CLI.
+server. If it reports no loaded models, load a model before retrying. For
+Ollama, start its local server and select **Ollama** under **Config → Local
+provider**. [Local provider presets](CONFIGURATION.md#local-provider-presets).
 
 From 0.9.3, setup reports separate fixed messages for a refused connection,
 timeout, denied access during discovery, HTTP 401/403 authentication, and malformed or
@@ -146,19 +146,29 @@ conflict. If the block has other changes, the line is ambiguous, or status
 still reports a conflict, preserve the configuration and review the reported
 issue instead of moving further settings or bypassing the ownership check.
 
+## Local provider presets are unavailable
+
+Use PickerMux 0.50.0 for both the app and installed backend. Fully quit Codex
+before reviewing and applying the preset. If PickerMux is paused, re-enable
+it before switching. A changed configuration requires a fresh review.
+
+If you use a remote endpoint, custom URL path, provider credentials, or
+multiple configured providers, apply provider changes through the CLI.
+[Provider configuration changes](CONFIGURATION.md#provider-configuration-changes).
+
 ## Ollama models or output speed are missing
 
-Keep Ollama Desktop running and check that your installed tag, including its
-suffix, matches the configured model `id` in `ollama list`. Confirm that
-`/api/version` at `http://127.0.0.1:11434` reports Ollama 0.18.1 or newer.
-The configured port must match Ollama’s. PickerMux requires an exact local
-text model tag and a context size within the model’s reported limit.
+Check that Ollama Desktop or `ollama serve` is running. Confirm that
+`/api/version` at `http://127.0.0.1:11434` reports Ollama 0.18.1 or newer,
+then compare the configured port and full tag against Ollama’s settings and
+`ollama list`. PickerMux requires an exact local text model tag and a context
+size within the model’s reported limit.
 
 If the adapter discovers the model but it is missing from Codex, fully quit
 Codex, apply the reviewed configuration or refresh the picker, then reopen
 Codex. If you used Ollama’s direct ChatGPT integration, turn off that
 integration in Ollama’s **Apps** while leaving Ollama Desktop running.
-[Ollama configuration and activation](CONFIGURATION.md#ollama-desktop).
+[Ollama configuration and activation](CONFIGURATION.md#ollama).
 
 Open a new text chat in Codex, select the Ollama model, and send a short
 prompt. Wait for the response and the next PickerMux status poll.

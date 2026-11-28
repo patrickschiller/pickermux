@@ -21,7 +21,10 @@ export const BRIDGE_DEFAULTS = Object.freeze({
   }),
 });
 
-const TOP_LEVEL_KEYS = new Set(["schemaVersion", "bridge", "providers"]);
+const TOP_LEVEL_KEYS = new Set(["schemaVersion", "bridge", "providers", "localProviderProfiles"]);
+export const LOCAL_PROVIDER_PROFILE_MAX_MODELS = 16;
+export const LOCAL_PROVIDER_PROFILE_MAX_MODEL_NAME_BYTES = 2_500;
+const LOCAL_PROVIDER_PROFILE_KINDS = new Set(["lmstudio", "ollama"]);
 const BRIDGE_KEYS = new Set([
   "host",
   "port",
@@ -559,6 +562,35 @@ function normalizeProvider(input, index, seenProviderIds, seenSlugs) {
   return provider;
 }
 
+/** Identify replaceable Companion profiles without adopting other user routes. */
+export function guidedLocalProviderKind(provider) {
+  if (provider?.allowPrivateNetwork !== true || provider.credentialEnv !== undefined ||
+    provider.credentialKeychain !== undefined) return undefined;
+  if (provider.id === "lmstudio" && provider.kind === "lmstudio-responses" &&
+    /^http:\/\/127\.0\.0\.1(?::[0-9]{1,5})?\/v1$/u.test(provider.baseUrl) &&
+    provider.discovery?.mode === "loaded") return "lmstudio";
+  if (provider.id === "ollama" && provider.kind === "ollama-chat" &&
+    OLLAMA_BASE_URL.test(provider.baseUrl) && Array.isArray(provider.models) &&
+    provider.models.length >= 1 && provider.models.length <= LOCAL_PROVIDER_PROFILE_MAX_MODELS &&
+    provider.models.reduce((size, model) => size + model.id.length, 0) <=
+      LOCAL_PROVIDER_PROFILE_MAX_MODEL_NAME_BYTES) {
+    return "ollama";
+  }
+  return undefined;
+}
+
+function normalizeLocalProviderProfiles(input) {
+  assertPlainObject(input, "localProviderProfiles");
+  assertOnlyKeys(input, LOCAL_PROVIDER_PROFILE_KINDS, "localProviderProfiles");
+  return Object.fromEntries(Object.entries(input).map(([kind, value]) => {
+    const provider = normalizeProvider(value, "localProfile", new Set(), new Set());
+    if (guidedLocalProviderKind(provider) !== kind) {
+      throw new Error("localProviderProfiles must contain only matching local provider presets");
+    }
+    return [kind, provider];
+  }));
+}
+
 /**
  * Validate and normalize the user-maintained bridge configuration. The native
  * OpenAI destination deliberately has no configuration surface here.
@@ -581,6 +613,9 @@ export function validateBridgeConfig(input) {
     providers: input.providers.map((provider, index) =>
       normalizeProvider(provider, index, seenProviderIds, seenSlugs),
     ),
+    ...(input.localProviderProfiles === undefined
+      ? {}
+      : { localProviderProfiles: normalizeLocalProviderProfiles(input.localProviderProfiles) }),
   };
 }
 

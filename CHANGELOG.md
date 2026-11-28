@@ -14,6 +14,22 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-11-28
+
+### Added
+
+- Choose the LM Studio or Ollama local provider preset from PickerMux’s
+  Config window. Review and confirm the change with Codex fully closed.
+- Use allowlisted Ollama models from Ollama Desktop or the command-line
+  server through the native `/api/chat` endpoint. The Ollama route supports
+  text chat.
+
+### Changed
+
+- Show input and output token proportions alongside exact counts for the
+  latest request and accumulated usage. Display measured Ollama generation
+  speed and LM Studio’s whole-request rate in output tokens per second.
+
 ## [0.42.0] - 2026-11-28
 
 Development build for local setup.
@@ -1236,6 +1252,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.50.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.0
 [0.42.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.42.0
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1

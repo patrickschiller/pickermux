@@ -26,11 +26,11 @@ streaming and tool roundtrips. Supporting `/v1/chat/completions` alone is not
 sufficient. Loaded-model discovery, Efficient Fidelity, and the local
 context-compaction adapter are specific to LM Studio.
 
-The companion's first-install default is LM Studio at
-`http://127.0.0.1:1234/v1`. For another provider, activate a custom configuration
-through the CLI first; subsequent app actions reuse that installed configuration.
-There is no provider or credential editor in the current GUI. See
-[supported provider kinds](CONFIGURATION.md#supported-provider-kinds) and
+The companion’s first-install default is LM Studio at
+`http://127.0.0.1:1234/v1`. The Config window can set up or switch the LM
+Studio and Ollama presets. Use the CLI for custom, credentialed, and
+multi-provider configurations. Subsequent app actions reuse the installed
+configuration. [Local provider presets](CONFIGURATION.md#local-provider-presets),
 [authenticated Responses providers](CONFIGURATION.md#authenticated-responses-compatible-provider).
 
 For a first custom-provider setup after copying the app, invoke its bundled
@@ -41,8 +41,9 @@ send certification prompts to eligible models.
 node /Applications/PickerMux.app/Contents/Resources/Backend/bin/pickermux.mjs setup --config /path/to/provider-config.json
 ```
 
-For a local Ollama setup, use an adapter-enabled backend and the
-[Ollama configuration example](CONFIGURATION.md#ollama-desktop).
+Ollama serves the same local HTTP API from its desktop app or `ollama serve`.
+For CLI setup, use the
+[custom Ollama configuration example](CONFIGURATION.md#custom-ollama-configuration).
 
 With LM Link, retain the local LM Studio endpoint: LM Studio forwards inference
 to the linked device internally. See
@@ -189,10 +190,9 @@ errors retain the last known good catalog. A Codex version mismatch stops
 refresh before provider discovery or credential lookup and retains existing
 catalog and account-cache files.
 
-The compact menu keeps general token analysis, **Refresh picker**, and **Open
-Codex** visible. Provider ID `lmstudio` is labelled **LM Studio**; provider ID
-`kolibri` is omitted from all visible usage/performance rows while its bounded
-backend telemetry and durable usage data remain intact. Config contains **Check
+The compact menu keeps token usage, **Refresh picker**, and **Open Codex**
+visible. Usage cards visualize the input and output proportions for each
+provider’s latest request and its accumulated counts. Config contains **Check
 status**, **Check installation**, **Installation details**, and **Full
 refresh…**, as well as login startup, notifications, refresh after Codex fully
 closes, token reset, and update checks. Full refresh and token reset remain
@@ -200,8 +200,8 @@ visible when unavailable and explain why they are disabled. One divider appears
 above the Config/Help/Quit footer group; those three rows have no dividers
 between them. Setup and installed-backend update recovery also stay in Config;
 the compact menu does not duplicate them as completion prompts. **Output
-speed** is shown only for a validated provider-specific latest-request
-measurement, never an inferred generic rate. Automatic refresh and
+speed** and **Request rate** use validated measurements of the same provider’s
+latest request. Automatic refresh and
 notifications are off by default. Automatic refresh never repairs
 mismatches, certifies models, updates software, or quits Codex. A status check
 inspects installation state; it does not retry setup or prove the model server

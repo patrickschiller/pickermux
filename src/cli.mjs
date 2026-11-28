@@ -56,6 +56,11 @@ import { loadCompanionServiceConfig, readCompanionPrivateFile, readCompanionServ
 import { CompanionControlError, COMPANION_UNINSTALL_CHANGES, collectCompanionStatus, createCompanionReadOnlyProbes } from "./companion-control.mjs";
 import { applyCompanionUpdate, checkForCompanionUpdate } from "./companion-update.mjs";
 import { BUNDLED_LMSTUDIO_CONFIG_FILE, previewBundledLmStudioSetup } from "./native-only-setup.mjs";
+import {
+  assertLocalProviderIntegration,
+  previewLocalProviderSetup,
+  readLocalProviderSettings,
+} from "./local-provider-setup.mjs";
 import { createUsageStore, inventoryUsageStore, revalidateUsageStoreInventory, removeUsageStoreInventory } from "./usage-store.mjs";
 import { WEB_SEARCH_CONTRACT_VERSION } from "./web-search-wire.mjs";
 import {
@@ -190,11 +195,13 @@ const HISTORICAL_CHAT_RECOVERY_DOC =
 function usage() {
   return `PickerMux — Codex + external providers, one model picker
 
-Use local or remote models through LM Studio, Ollama Desktop, or an explicitly
+Use local or remote models through LM Studio, a local Ollama server, or an explicitly
 configured compatible Responses provider. LM Studio adds loaded-model discovery;
 other providers require a model allowlist. The local ollama-chat provider uses
 Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
-It requires Ollama 0.18.1 or newer.
+Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
+In the macOS companion, Config → Local provider reviews and switches the
+LM Studio and Ollama presets while Codex is closed.
 The local mlx-chat-completions provider
 loads pinned HF snapshots without LM Studio; reviewed Kolibri tools require certification.
 Keep the configured MLX server running during bridge startup and certification.
@@ -284,9 +291,9 @@ mlx-load requires the isolated, pinned mlx-lm environment and prints an allowlis
 provider stanza for your configuration; it never edits the active Codex configuration.
 --context-window N (1024–262144) and --max-output-tokens N (1–2048) bind the profile.
 Snapshots resolve to immutable HF revisions. Unreviewed repository Python is rejected.
-token-performance-v1 shows measured output generation tokens/s after a finalized
-Ollama or MLX turn, excluding prefill/network time; timing is volatile and
-unavailable after restart.
+token-performance-v1 distinguishes Ollama/MLX output generation tokens/s
+from LM Studio's full request rate, which includes prefill and transport time.
+Timing measures finalized requests and is cleared by a bridge restart.
 Live tests can take several minutes per model. Keep configured models available and Codex fully closed.
 Progress is written to stderr; --json keeps stdout machine-readable.
 LM Studio context compaction uses one bounded summary request without tool schemas.
@@ -691,6 +698,7 @@ async function install({
   reactivationReceipt,
   expectedServiceConfig,
   beforeConfigCommit = async () => {},
+  beforeServiceConfigCommit = beforeConfigCommit,
 }) {
   assertRuntimeCompressionSupport();
   assertPersistentCredentialSupport(config);
@@ -752,7 +760,7 @@ async function install({
       installDirectory: paths.installDirectory,
       config,
       expectedServiceConfig,
-      beforeServiceConfigCommit: expectedServiceConfig === undefined ? undefined : beforeConfigCommit,
+      beforeServiceConfigCommit: expectedServiceConfig === undefined ? undefined : beforeServiceConfigCommit,
     });
     const assertActivationAllowed = async () => {
       await beforeConfigCommit();
@@ -976,14 +984,7 @@ async function refresh({
       catalogPath: stagingPath,
       codexPath,
     });
-    const selection = await reconcileSelectedCatalogModel({
-      config,
-      currentConfig: rollbackConfig,
-      currentCatalog,
-      nextCatalog: built.catalog,
-      configPath: paths.configPath,
-      statePath: paths.statePath,
-    });
+    let selection;
     let servicePackage;
     let managedConfigUpdate;
     let registeredProviderIds = [];
@@ -994,6 +995,16 @@ async function refresh({
         config,
         expectedServiceConfig,
         beforeServiceConfigCommit,
+      });
+      // The reviewed provider swap checks the full Codex bytes at the service
+      // commit boundary, before fallback selection can change those same bytes.
+      selection = await reconcileSelectedCatalogModel({
+        config,
+        currentConfig: rollbackConfig,
+        currentCatalog,
+        nextCatalog: built.catalog,
+        configPath: paths.configPath,
+        statePath: paths.statePath,
       });
       await writeCatalogAtomic(paths.catalogPath, built.catalog);
       await writeCompatibilityManifest(
@@ -1086,7 +1097,7 @@ async function refresh({
             : rollbackError;
         }
       }
-      if (selection.changed && typeof selection.rollback === "function") {
+      if (selection?.changed && typeof selection.rollback === "function") {
         try {
           await selection.rollback();
         } catch (rollbackError) {
@@ -3354,6 +3365,7 @@ export async function setupPickerMux({
   setupConfigPath,
   setupConfig,
   expectedServiceConfig,
+  providerUpgrade,
   paths = resolveInstallPaths(),
   distributionPaths = resolveDistributionPaths(),
   codexPath = resolveCodexBinary(),
@@ -3374,17 +3386,22 @@ export async function setupPickerMux({
   integrationSwitchReceipt,
   expectedReactivationPreviewToken,
   configurationPreflightImpl = async () => {},
+  configurationActivationPreflightImpl = configurationPreflightImpl,
   assertNoPendingFullRefreshImpl = async () => null,
 } = {}) {
+  if (providerUpgrade !== undefined && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig))) {
+    throw new TypeError("A bundled local-provider upgrade requires a fixed installed-config snapshot");
+  }
   if (setupConfig !== undefined && setupConfigPath !== undefined) {
     throw new TypeError("PickerMux setup accepts either a fixed config path or an internal config value");
   }
-  if (expectedServiceConfig !== undefined && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig))) {
-    throw new TypeError("A service-config CAS is available only to an internal fixed-config migration");
+  if (expectedServiceConfig !== undefined &&
+    (setupConfig === undefined || (expectedServiceConfig !== null && !Buffer.isBuffer(expectedServiceConfig)))) {
+    throw new TypeError("A service-config CAS is available only to an internal fixed configuration");
   }
-  const fixedExpectedServiceConfig = expectedServiceConfig === undefined
-    ? undefined
-    : Buffer.from(expectedServiceConfig);
+  const fixedExpectedServiceConfig = Buffer.isBuffer(expectedServiceConfig)
+    ? Buffer.from(expectedServiceConfig)
+    : expectedServiceConfig;
   const fixedSetupConfig = setupConfig === undefined
     ? undefined
     : validateBridgeConfig(setupConfig);
@@ -3398,8 +3415,12 @@ export async function setupPickerMux({
       `PickerMux setup refuses inconsistent integration state (${initialStatus.status ?? "unknown"}).${recovery}`,
     );
   }
-  if (fixedSetupConfig !== undefined && initialStatus.installed !== true) {
-    throw new Error("An internal provider migration requires an installed PickerMux configuration");
+  if (fixedSetupConfig !== undefined) {
+    if (fixedExpectedServiceConfig === null) {
+      if (initialStatus.status !== "not-installed") throw new CompanionControlError("CONFIGURATION_CONFLICT");
+    } else if (initialStatus.installed !== true) {
+      throw new Error("An internal provider migration requires an installed PickerMux configuration");
+    }
   }
   if (await desktopRunningImpl()) {
     throw new Error(
@@ -3509,9 +3530,9 @@ export async function setupPickerMux({
       ? "PROVIDER_UNAVAILABLE" : "NO_LOADED_MODELS");
   }
 
-  const assertActivationAllowed = async () => {
+  const assertActivationAllowed = async (preflight = configurationPreflightImpl) => {
     await assertNoPendingFullRefreshImpl();
-    await configurationPreflightImpl();
+    await preflight();
     const status = await configStatusImpl(configurationPaths);
     if (status.healthy !== true || status.installed !== initialStatus.installed || status.status !== initialStatus.status) throw new CompanionControlError("CONFIGURATION_CONFLICT");
     await assertAccountCacheReady();
@@ -3523,6 +3544,7 @@ export async function setupPickerMux({
   const result = await setupImpl({
     sourceRoot,
     paths: distributionPaths,
+    ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
     async beforeControlCommit() {
       await assertNoPendingFullRefreshImpl();
       await configurationPreflightImpl();
@@ -3581,8 +3603,9 @@ export async function setupPickerMux({
         sourceRoot: distributionRoot,
         integrationSwitchReceipt,
         ...(reactivationReceipt ? { reactivationReceipt } : {}),
-        ...(retainedConfig ? { expectedServiceConfig: retainedConfig.bytes } : {}),
-        beforeConfigCommit: assertActivationAllowed,
+        expectedServiceConfig: retainedConfig?.bytes ?? fixedExpectedServiceConfig,
+        beforeServiceConfigCommit: assertActivationAllowed,
+        beforeConfigCommit: () => assertActivationAllowed(configurationActivationPreflightImpl),
       });
       return { action: "install", integration: result };
     },
@@ -3627,6 +3650,11 @@ export async function runPickerMuxCompanion(argv, {
   purgeUninstallImpl = purgePickerMux,
   setupImpl = setupPickerMux,
   lmStudioDefaultPreviewImpl = previewBundledLmStudioSetup,
+  localProviderSettingsImpl = readLocalProviderSettings,
+  localProviderPreviewImpl = previewLocalProviderSetup,
+  localProviderIntegrationImpl = assertLocalProviderIntegration,
+  bundledManifestSha256 = process.env.PICKERMUX_BUNDLED_MANIFEST_SHA256,
+  verifyBundledSourceImpl,
   handlers,
 } = {}) {
   const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
@@ -3736,6 +3764,48 @@ export async function runPickerMuxCompanion(argv, {
       });
       return { status: "applied", version: result.version, updated: true, restartRequired: true, certificationIncomplete: result.certification?.status === "incomplete" };
     },
+    "local-provider-settings"(_request, { snapshot }) {
+      return localProviderSettingsImpl({ paths, fresh: snapshot.installation.status === "not-installed" });
+    },
+    "local-provider-preview"(request, { snapshot, providerUpgrade }) {
+      return localProviderPreviewImpl({
+        paths, sourceRoot, fresh: snapshot.installation.status === "not-installed", selection: request.localProvider,
+        ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+      });
+    },
+    async "local-provider-apply"(request, { onProgress, snapshot, providerUpgrade }) {
+      const fresh = snapshot.installation.status === "not-installed";
+      const assertPreview = async () => {
+        const preview = await localProviderPreviewImpl({
+          paths, sourceRoot, fresh, selection: request.localProvider,
+          ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+        });
+        if (!preview.canApply || preview.status !== "ready" ||
+          preview.previewToken !== request.previewToken || preview.localProviderKind !== request.localProvider.kind ||
+          (fresh ? preview.installedBytes !== null : !Buffer.isBuffer(preview.installedBytes))) {
+          throw new CompanionControlError("CONFIGURATION_CONFLICT");
+        }
+        return preview;
+      };
+      const preview = await assertPreview();
+      const result = await setupImpl({
+        sourceRoot,
+        setupConfig: preview.targetConfig,
+        expectedServiceConfig: preview.installedBytes,
+        ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+        paths,
+        distributionPaths,
+        codexPath,
+        configurationPreflightImpl: assertPreview,
+        ...(fresh ? { configurationActivationPreflightImpl: () => localProviderIntegrationImpl({
+          paths, fresh, integrationToken: preview.integrationToken,
+        }) } : {}),
+        assertNoPendingFullRefreshImpl: noRecovery,
+        onProgress: certificationProgress(onProgress),
+      });
+      return { status: "applied", localProviderKind: preview.localProviderKind, version: result.version,
+        updated: true, restartRequired: true, certificationIncomplete: result.certification?.status === "incomplete" };
+    },
     "lmstudio-default-preview"() {
       return lmStudioDefaultPreview();
     },
@@ -3772,7 +3842,7 @@ export async function runPickerMuxCompanion(argv, {
     input, output, progressOutput, statusImpl,
     executeImpl: (request, { onProgress }) => executeCompanionAction(request, {
       statusImpl, validateDistributionImpl, sourceRoot, distributionPaths,
-      withLockImpl, handlers: handlers ?? defaults, onProgress,
+      withLockImpl, handlers: handlers ?? defaults, bundledManifestSha256, verifyBundledSourceImpl, onProgress,
     }),
   });
 }

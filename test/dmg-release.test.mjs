@@ -703,6 +703,30 @@ test("0.41.2 offers the LM Studio compatibility fix as a verified DMG update fro
   });
 });
 
+test("0.50.0 offers local provider presets and usage telemetry as a verified DMG update", async (t) => {
+  const version = "0.50.0";
+  const tag = `v${version}`;
+  const value = await fixture(t, version);
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /LM Studio and Ollama local presets/u);
+  assert.match(body, /\/api\/chat.*ollama serve/u);
+  assert.match(body, /generation speed.*whole-request rate/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+
+  const downloadUrl = `https://github.com/patrickschiller/pickermux/releases/download/${tag}/${PICKERMUX_DMG_ASSET}`;
+  const release = {
+    tag_name: tag, draft: false, prerelease: false, body,
+    assets: [{ name: PICKERMUX_DMG_ASSET, browser_download_url: downloadUrl }],
+  };
+  assert.deepEqual(await checkForCompanionUpdate({
+    currentVersion: "0.41.2", fetchImpl: async () => Response.json(release),
+  }), {
+    status: "available", distribution: "dmg", currentVersion: "0.41.2", targetVersion: version,
+    assets: { [PICKERMUX_DMG_ASSET]: downloadUrl }, diskImageSha256: result.sha256,
+  });
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

@@ -13,6 +13,12 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.50.0": [
+    "- Review and switch between the LM Studio and Ollama local presets from PickerMux’s Config window with Codex fully closed.",
+    "- Route allowlisted local Ollama text models through native `/api/chat`. Start Ollama Desktop or use the standalone `ollama serve` command.",
+    "- Compare input and output token proportions and exact counts for the latest request and since reset. Ollama shows generation speed, and LM Studio shows the whole-request rate.",
+    "- Upgrade both PickerMux.app and the installed backend to use the new provider and status controls.",
+  ],
   "0.41.2": [
     "- Fix the immediate LM Studio `invalid_union` error for `input` when Codex 0.171 attempts to send a native `configuration_update` history item.",
     "- Publish LM Studio picker entries with request-level reasoning effort. Codex filters those control items from the outgoing copy of saved history. Matching model certifications and compaction identity remain valid.",
