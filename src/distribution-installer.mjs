@@ -498,10 +498,87 @@ export async function validateDistributionInstallation({
   };
 }
 
-async function assertFreshDestination(paths, permittedVersion) {
-  const launcher = await lstatOptional(paths.launcherPath);
-  if (launcher !== null) {
-    throw new Error(`Refusing to overwrite an unmanaged launcher: ${paths.launcherPath}`);
+function invalidRetainedLauncher() {
+  const error = new Error("The retained PickerMux launcher could not be verified.");
+  error.code = "DISTRIBUTION_INVALID";
+  return error;
+}
+
+async function captureRetainedLauncher(paths) {
+  const parents = [];
+  let handle;
+  try {
+    const localDirectory = path.join(paths.userHome, ".local");
+    if (paths.launcherDirectory !== path.join(localDirectory, "bin") ||
+      paths.launcherPath !== path.join(paths.launcherDirectory, "pickermux")) {
+      throw invalidRetainedLauncher();
+    }
+    const directories = [paths.userHome, localDirectory, paths.launcherDirectory];
+    for (const directory of directories) {
+      const stats = await assertDirectory(directory, "Retained launcher parent");
+      if ((stats.mode & 0o022) !== 0) throw invalidRetainedLauncher();
+      parents.push(managedNodeSnapshot(stats));
+    }
+
+    const file = paths.launcherPath;
+    const expected = Buffer.from(managedLauncherContents(paths));
+    const initial = await lstat(file);
+    assertSingleLinkRegularFile(initial, file, "Retained launcher");
+    assertOwned(initial, file);
+    if ((initial.mode & 0o7777) !== 0o700 || initial.size !== expected.length) {
+      throw invalidRetainedLauncher();
+    }
+    const snapshot = managedNodeSnapshot(initial);
+    handle = await open(file, DISTRIBUTION_READ_FLAGS | fsConstants.O_NONBLOCK);
+    if (!sameManagedNodeSnapshot(snapshot, managedNodeSnapshot(await handle.stat()))) {
+      throw invalidRetainedLauncher();
+    }
+
+    const contents = Buffer.alloc(expected.length + 1);
+    let length = 0;
+    while (length < contents.length) {
+      const { bytesRead } = await handle.read(contents, length, contents.length - length, null);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (!contents.subarray(0, length).equals(expected) ||
+      !sameManagedNodeSnapshot(snapshot, managedNodeSnapshot(await handle.stat())) ||
+      !sameManagedNodeSnapshot(snapshot, managedNodeSnapshot(await lstat(file)))) {
+      throw invalidRetainedLauncher();
+    }
+    for (const [index, directory] of directories.entries()) {
+      const current = await assertDirectory(directory, "Retained launcher parent");
+      if (!sameManagedDirectoryIdentity(parents[index], managedNodeSnapshot(current))) {
+        throw invalidRetainedLauncher();
+      }
+    }
+    return { snapshot, parents };
+  } catch {
+    throw invalidRetainedLauncher();
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function assertRetainedLauncher(paths, expected) {
+  const current = await captureRetainedLauncher(paths);
+  if (!sameManagedNodeSnapshot(current.snapshot, expected.snapshot) ||
+    current.parents.some((parent, index) => !sameManagedDirectoryIdentity(parent, expected.parents[index]))) {
+    throw invalidRetainedLauncher();
+  }
+}
+
+export async function verifyRetainedLauncher(paths) {
+  await captureRetainedLauncher(paths);
+}
+
+async function assertFreshDestination(paths, permittedVersion, retainedLauncher) {
+  if (retainedLauncher) {
+    await assertRetainedLauncher(paths, retainedLauncher);
+  } else if ((await lstatOptional(paths.launcherPath)) !== null) {
+    throw new Error(
+      "Refusing to overwrite an unmanaged launcher: " + paths.launcherPath,
+    );
   }
   const entries = await readdir(paths.applicationDirectory);
   for (const entry of entries) {
@@ -786,6 +863,7 @@ async function rollbackActivation({
   paths,
   previous,
   createdVersionPath,
+  preserveLauncher = false,
   cause,
 }) {
   const failures = [];
@@ -800,15 +878,17 @@ async function rollbackActivation({
   } catch (error) {
     failures.push(error);
   }
-  try {
-    await restoreSnapshot(
-      paths.launcherPath,
-      previous.launcher,
-      previous.launcherMode ?? 0o700,
-      0o755,
-    );
-  } catch (error) {
-    failures.push(error);
+  if (!preserveLauncher) {
+    try {
+      await restoreSnapshot(
+        paths.launcherPath,
+        previous.launcher,
+        previous.launcherMode ?? 0o700,
+        0o755,
+      );
+    } catch (error) {
+      failures.push(error);
+    }
   }
   try {
     await restoreSnapshot(paths.receiptPath, previous.receipt, 0o600);
@@ -843,7 +923,9 @@ export async function setupManagedDistribution({
   beforeControlCommit = async () => undefined,
   afterActivate = async () => undefined,
   providerUpgrade,
+  allowRetainedLauncher = false,
 }) {
+  if (typeof allowRetainedLauncher !== "boolean") throw new TypeError("Invalid retained launcher authority");
   if (typeof activate !== "function") throw new TypeError("Setup requires an activation callback");
   if (currentUid() === 0) {
     throw new Error("PickerMux setup must not run as root or with sudo");
@@ -862,7 +944,9 @@ export async function setupManagedDistribution({
         compareVersions(metadata.version, installed.receipt.activeVersion) <= 0)) {
       throw invalidBundledProviderSource();
     }
-    if (!installed.installed) await assertFreshDestination(paths);
+    if (allowRetainedLauncher && installed.installed) throw invalidRetainedLauncher();
+    const retainedLauncher = allowRetainedLauncher ? await captureRetainedLauncher(paths) : undefined;
+    if (!installed.installed) await assertFreshDestination(paths, undefined, retainedLauncher);
     if (
       installed.installed &&
       compareVersions(metadata.version, installed.receipt.activeVersion) < 0
@@ -954,6 +1038,7 @@ export async function setupManagedDistribution({
         await assertFreshDestination(
           paths,
           createdVersionPath ? metadata.version : undefined,
+          retainedLauncher,
         );
       }
       if ((await distributionDigest(destination)) !== destinationDigest) {
@@ -977,15 +1062,21 @@ export async function setupManagedDistribution({
 
     let result;
     try {
-      await ensureDirectory(path.dirname(paths.launcherDirectory), 0o755);
-      await ensureDirectory(paths.launcherDirectory, 0o755);
-      await writeAtomic(paths.launcherPath, launcher, 0o700, 0o755);
+      if (retainedLauncher) {
+        // With a retained launcher the exact existing inode becomes receipt-owned.
+        await assertRetainedLauncher(paths, retainedLauncher);
+      } else {
+        await ensureDirectory(path.dirname(paths.launcherDirectory), 0o755);
+        await ensureDirectory(paths.launcherDirectory, 0o755);
+        await writeAtomic(paths.launcherPath, launcher, 0o700, 0o755);
+      }
       await replaceCurrentPointer(paths, receipt.activeTarget);
       await writeAtomic(
         paths.receiptPath,
         `${JSON.stringify(receipt, null, 2)}\n`,
         0o600,
       );
+      if (retainedLauncher) await assertRetainedLauncher(paths, retainedLauncher);
       const activation = await activate({
         distributionRoot: destination,
         configPath: path.join(destination, "lmstudio-picker.config.json"),
@@ -1007,6 +1098,7 @@ export async function setupManagedDistribution({
         paths,
         previous,
         createdVersionPath,
+        preserveLauncher: retainedLauncher !== undefined,
         cause: error,
       });
     }

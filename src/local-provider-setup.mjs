@@ -12,6 +12,7 @@ import { previewConfigIntegration } from "./config-manager.mjs";
 import { BUNDLED_LMSTUDIO_CONFIG_FILE } from "./native-only-setup.mjs";
 
 export const LOCAL_PROVIDER_SETUP_CAPABILITY = "local-provider-setup-v1";
+export const RETAINED_LOCAL_PROVIDER_STATUS = "deactivated-alias-missing";
 export const LOCAL_PROVIDER_KINDS = Object.freeze(["lmstudio", "ollama"]);
 export const LOCAL_PROVIDER_CONFIGURATIONS = Object.freeze(["native-only", ...LOCAL_PROVIDER_KINDS, "custom"]);
 const DEFAULT_LM_STUDIO_PORT = 1_234;
@@ -116,7 +117,7 @@ export async function readLocalProviderSettings({ paths, fresh, readSnapshotImpl
   };
 }
 
-function token({ sourceRoot, installedBytes, targetConfig, integrationToken, providerUpgrade }) {
+function token({ sourceRoot, installedBytes, targetConfig, integrationToken, providerUpgrade, reactivating }) {
   return createHash("sha256").update(JSON.stringify([
     LOCAL_PROVIDER_SETUP_CAPABILITY,
     sourceRoot,
@@ -128,36 +129,42 @@ function token({ sourceRoot, installedBytes, targetConfig, integrationToken, pro
       providerUpgrade.sourceSha256,
       createHash("sha256").update(providerUpgrade.installedReceipt).digest("hex"),
     ] : null,
+    ...(reactivating ? ["reactivate-retained-local-provider"] : []),
   ])).digest("hex");
 }
 
 export async function assertLocalProviderIntegration({
-  paths, fresh, integrationToken, integrationPreviewImpl = previewConfigIntegration,
+  paths, fresh, reactivating = false, integrationToken, integrationPreviewImpl = previewConfigIntegration,
 }) {
   const integration = await integrationPreviewImpl({
     configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory,
+    ...(reactivating ? { allowMissingHistoricalAlias: true } : {}),
   });
-  if (integration?.status !== (fresh ? "none" : "pickermux") ||
+  if (integration?.status !== (fresh || reactivating ? "none" : "pickermux") ||
     integration.canApply !== true || !PREVIEW_TOKEN.test(integration.previewToken ?? "") ||
+    (reactivating && (!integration.requiresConfirmation ||
+      !integration.changes?.includes("reactivate-integration") ||
+      !integration.changes?.includes("review-paused-config-changes"))) ||
     (integrationToken !== undefined && integration.previewToken !== integrationToken)) throw conflict();
   return integration.previewToken;
 }
 
 /** Bind the service snapshot (or verified absence), Codex state, and requested fixed provider. */
 export async function previewLocalProviderSetup({
-  paths, sourceRoot, fresh, selection, providerUpgrade,
+  paths, sourceRoot, fresh, reactivating = false, selection, providerUpgrade,
   readSnapshotImpl = readCompanionServiceConfigSnapshot,
   loadBundledImpl = loadBridgeConfig,
   integrationPreviewImpl = previewConfigIntegration,
 }) {
   const target = projectLocalProviderSelection(selection);
-  if (!target || typeof fresh !== "boolean" || typeof sourceRoot !== "string" ||
+  if (!target || typeof fresh !== "boolean" || typeof reactivating !== "boolean" ||
+    (reactivating && (fresh || providerUpgrade !== undefined)) || typeof sourceRoot !== "string" ||
     !path.isAbsolute(sourceRoot) || path.resolve(sourceRoot) !== sourceRoot ||
     sourceRoot === path.parse(sourceRoot).root) throw conflict();
   const [snapshot, bundled, integrationToken] = await Promise.all([
     readSnapshotImpl({ paths, allowMissing: fresh }),
     loadBundledImpl(path.join(sourceRoot, BUNDLED_LMSTUDIO_CONFIG_FILE)),
-    assertLocalProviderIntegration({ paths, fresh, integrationPreviewImpl }),
+    assertLocalProviderIntegration({ paths, fresh, reactivating, integrationPreviewImpl }),
   ]);
   const installedKind = localProviderConfigurationKind(snapshot?.config);
   if (fresh !== (snapshot === null) ||
@@ -185,7 +192,7 @@ export async function previewLocalProviderSetup({
     canApply: true,
     requiresConfirmation: true,
     localProviderKind: target.kind,
-    previewToken: token({ sourceRoot, installedBytes, targetConfig, integrationToken, providerUpgrade }),
+    previewToken: token({ sourceRoot, installedBytes, targetConfig, integrationToken, providerUpgrade, reactivating }),
     integrationToken,
     installedBytes,
     targetConfig,

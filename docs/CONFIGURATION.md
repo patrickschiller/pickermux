@@ -111,10 +111,15 @@ protocol are text-only and excluded from tool certification.
 The **Local provider** section in Config can set up or switch between LM
 Studio and Ollama. It is available for a first installation with a native
 Codex configuration, or an active installation with an eligible single local
-provider or no external providers. If PickerMux is paused, reactivate it
-before switching. With the 0.50.0 app and an older active PickerMux backend,
-reviewing and confirming a local preset upgrades the backend and switches
-the provider together. Keep the target server available during the switch.
+provider or no external providers. With the 0.50.0 or newer app and an older
+active PickerMux backend, reviewing and confirming a local preset upgrades
+the backend and switches the provider together. Keep the target server
+available during the switch.
+
+If PickerMux is paused, re-enable it before switching unless the 0.50.1 app
+offers a recovery review under **Local provider**. That review can restore an
+eligible retained setup and activate the selected preset in one operation.
+[Paused local-provider setup recovery](TROUBLESHOOTING.md#restore-a-paused-local-provider-setup).
 
 Keep the selected provider’s server running and fully quit Codex with
 **Command-Q**. Select a provider and verify its **Loopback port**.
@@ -216,7 +221,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.50.0 checkout, run the
+2. From the PickerMux 0.50.1 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash

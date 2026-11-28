@@ -14,6 +14,16 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.50.1] - 2026-11-28
+
+### Fixed
+
+- Let **Config → Local provider** recover an eligible paused setup and switch
+  directly to the selected preset when the inert historical provider table and
+  installed CLI distribution are missing. The review verifies retained
+  ownership, preserves unrelated Codex settings and the original restoration
+  backup, and can adopt a verified canonical launcher left by PickerMux.
+
 ## [0.50.0] - 2026-11-28
 
 ### Added
@@ -1252,6 +1262,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.50.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.1
 [0.50.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.0
 [0.42.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.42.0
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2

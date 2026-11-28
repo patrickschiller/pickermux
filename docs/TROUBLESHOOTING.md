@@ -148,13 +148,28 @@ issue instead of moving further settings or bypassing the ownership check.
 
 ## Local provider presets are unavailable
 
-Use PickerMux 0.50.0 for both the app and installed backend. Fully quit Codex
-before reviewing and applying the preset. If PickerMux is paused, re-enable
-it before switching. A changed configuration requires a fresh review.
+Use PickerMux 0.50.0 or newer and fully quit Codex before reviewing and
+applying the preset. If PickerMux is paused, re-enable it or use the reviewed
+recovery below when offered. A changed configuration requires a fresh review.
 
 If you use a remote endpoint, custom URL path, provider credentials, or
 multiple configured providers, apply provider changes through the CLI.
 [Provider configuration changes](CONFIGURATION.md#provider-configuration-changes).
+
+### Restore a paused local-provider setup
+
+If PickerMux reports `suspension-conflict` while its backend is missing,
+0.50.1 can recover a verified paused local setup whose inert historical
+provider table has been removed. Fully quit Codex with **Command-Q**, keep
+the selected provider running, and choose it in **Config → Local provider**.
+Review and confirm the recovery, then reopen Codex.
+
+The review requires an unambiguous native Codex configuration and verified
+retained PickerMux settings and backup. If the previous launcher is still
+present, PickerMux checks it against its canonical launcher before adopting
+it. Recovery keeps unrelated native edits and the original uninstall backup.
+If the review is unavailable, use **Config → Check status** to identify the
+remaining configuration conflict.
 
 ## Ollama models or output speed are missing
 

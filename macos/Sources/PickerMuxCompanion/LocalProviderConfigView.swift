@@ -24,7 +24,9 @@ struct LocalProviderConfigView: View {
   }
 
   private var snapshot: CompanionSnapshot? { controller.localProviderSnapshot }
-  private var activeProvider: LocalProviderKind? { snapshot?.localProviderKind?.provider }
+  private var activeProvider: LocalProviderKind? {
+    snapshot?.integration.status == "pickermux" ? snapshot?.localProviderKind?.provider : nil
+  }
   private var offersSettings: Bool { snapshot?.actions.contains(.localProviderSettings) == true }
   private var port: Binding<String> { selected == .ollama ? $ollamaPort : $lmStudioPort }
 
@@ -227,6 +229,9 @@ struct LocalProviderConfigView: View {
       return "Enter distinct tags including the colon and tag. Choose 1,024–262,144 context tokens within each model’s limit."
     }
     if canEdit && enteredProfile == nil { return "Enter a loopback port from 1 to 65,535." }
+    if snapshot.hasRetainedLocalProviderRecovery {
+      return "Confirming the provider also restores the paused PickerMux setup."
+    }
     return nil
   }
 

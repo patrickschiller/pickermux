@@ -763,6 +763,34 @@ test("reviewable paused edits authorize only setup from a verified installed sta
   assert.equal(JSON.stringify(preview).includes(SECRET), false);
 });
 
+test("verified retained local setup authorizes only its reviewed provider recovery", async () => {
+  const recovery = {
+    installation: async () => ({ status: "not-installed" }),
+    managedConfig: async () => ({ status: "deactivated-alias-missing" }),
+    service: async () => ({ status: "stopped" }),
+    integration: async () => ({ status: "conflict" }),
+    providerConfiguration: async () => ({ status: "external", localProviderKind: "lmstudio" }),
+  };
+  const ready = await collectCompanionStatus({ probes: probes(recovery) });
+  assert.equal(ready.state, "configuration-conflict");
+  assert.deepEqual(ready.actions, [
+    "diagnose", "update-check", "configuration-preview",
+    "local-provider-settings", "local-provider-preview", "local-provider-apply",
+  ]);
+  for (const override of [
+    { desktop: async () => true }, { accountCache: async () => ({ status: "refresh-required" }) },
+    { installation: async () => ({ status: "invalid" }) }, { service: async () => ({ status: "running" }) },
+    { managedConfig: async () => ({ status: "suspension-conflict" }) },
+    { providerConfiguration: async () => ({ status: "external", localProviderKind: "custom" }) },
+    { integration: async () => ({ status: "foreign" }) },
+    { recovery: async () => ({ phase: "prepared", operationId: OPERATION_ID }) },
+  ]) {
+    const blocked = await collectCompanionStatus({ probes: probes({ ...recovery, ...override }) });
+    assert.equal(blocked.actions.includes("local-provider-preview"), false);
+    assert.equal(blocked.actions.includes("local-provider-apply"), false);
+  }
+});
+
 test("fresh configuration has no compatibility manifest obligation or service startup side effects", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "pickermux-fresh-status-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

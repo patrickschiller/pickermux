@@ -13,6 +13,10 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.50.1": [
+    "- Restore a verified paused PickerMux setup from Config → Local provider when its historical alias and CLI receipt are missing.",
+    "- Confirm the Ollama preset to restore the local picker and activate Ollama in the same operation.",
+  ],
   "0.50.0": [
     "- Review and switch between the LM Studio and Ollama local presets from PickerMux’s Config window with Codex fully closed.",
     "- Route allowlisted local Ollama text models through native `/api/chat`. Start Ollama Desktop or use the standalone `ollama serve` command.",

@@ -107,6 +107,11 @@ receipts bind the intended settings and exact installation state. A switch
 that upgrades an older backend also binds the older installation receipt
 and the exact, manifest-pinned source bundled with the newer app. The same
 transaction verifies those bindings before committing the switch.
+Recovery of a previously paused local setup also verifies the original
+backup, a native configuration with no remaining historical alias, and the
+exact retained launcher. Only the confirmed provider setup can use this
+recovery. It rechecks the reviewed configuration and launcher before any
+activation and preserves unrelated Codex edits.
 
 The experimental `mlx-chat-completions` kind has a separate reviewed contract.
 It accepts only an explicit loopback endpoint and singleton allowlist, checks

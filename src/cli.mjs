@@ -60,6 +60,7 @@ import {
   assertLocalProviderIntegration,
   previewLocalProviderSetup,
   readLocalProviderSettings,
+  RETAINED_LOCAL_PROVIDER_STATUS,
 } from "./local-provider-setup.mjs";
 import { createUsageStore, inventoryUsageStore, revalidateUsageStoreInventory, removeUsageStoreInventory } from "./usage-store.mjs";
 import { WEB_SEARCH_CONTRACT_VERSION } from "./web-search-wire.mjs";
@@ -202,6 +203,7 @@ Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
 Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
 In the macOS companion, Config → Local provider reviews and switches the
 LM Studio and Ollama presets while Codex is closed.
+It can also review a retained paused setup whose historical alias is missing.
 The local mlx-chat-completions provider
 loads pinned HF snapshots without LM Studio; reviewed Kolibri tools require certification.
 Keep the configured MLX server running during bridge startup and certification.
@@ -696,13 +698,17 @@ async function install({
   sourceRoot = projectRoot,
   integrationSwitchReceipt,
   reactivationReceipt,
+  recoverRetainedProvider = false,
   expectedServiceConfig,
   beforeConfigCommit = async () => {},
   beforeServiceConfigCommit = beforeConfigCommit,
 }) {
   assertRuntimeCompressionSupport();
   assertPersistentCredentialSupport(config);
-  const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
+  const configurationPaths = {
+    configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory,
+    ...(recoverRetainedProvider ? { allowMissingHistoricalAlias: true } : {}),
+  };
   const existing = await getConfigStatus(configurationPaths);
   if (existing.installed) throw new Error(`PickerMux is already installed (${existing.status})`);
   if (!reactivationReceipt) {
@@ -3366,6 +3372,7 @@ export async function setupPickerMux({
   setupConfig,
   expectedServiceConfig,
   providerUpgrade,
+  recoverRetainedProvider = false,
   paths = resolveInstallPaths(),
   distributionPaths = resolveDistributionPaths(),
   codexPath = resolveCodexBinary(),
@@ -3389,6 +3396,10 @@ export async function setupPickerMux({
   configurationActivationPreflightImpl = configurationPreflightImpl,
   assertNoPendingFullRefreshImpl = async () => null,
 } = {}) {
+  if (recoverRetainedProvider && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig) ||
+      typeof expectedReactivationPreviewToken !== "string" || providerUpgrade !== undefined)) {
+    throw new TypeError("Retained provider recovery requires the reviewed configuration and service snapshot");
+  }
   if (providerUpgrade !== undefined && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig))) {
     throw new TypeError("A bundled local-provider upgrade requires a fixed installed-config snapshot");
   }
@@ -3405,7 +3416,10 @@ export async function setupPickerMux({
   const fixedSetupConfig = setupConfig === undefined
     ? undefined
     : validateBridgeConfig(setupConfig);
-  const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
+  const configurationPaths = {
+    configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory,
+    ...(recoverRetainedProvider ? { allowMissingHistoricalAlias: true } : {}),
+  };
   const initialStatus = await configStatusImpl(configurationPaths);
   if (initialStatus.healthy !== true) {
     const recovery = initialStatus.status === "modified"
@@ -3415,10 +3429,13 @@ export async function setupPickerMux({
       `PickerMux setup refuses inconsistent integration state (${initialStatus.status ?? "unknown"}).${recovery}`,
     );
   }
+  if (recoverRetainedProvider && initialStatus.status !== "deactivated-changed") {
+    throw new CompanionControlError("CONFIGURATION_CONFLICT");
+  }
   if (fixedSetupConfig !== undefined) {
     if (fixedExpectedServiceConfig === null) {
       if (initialStatus.status !== "not-installed") throw new CompanionControlError("CONFIGURATION_CONFLICT");
-    } else if (initialStatus.installed !== true) {
+    } else if (initialStatus.installed !== true && !recoverRetainedProvider) {
       throw new Error("An internal provider migration requires an installed PickerMux configuration");
     }
   }
@@ -3506,10 +3523,10 @@ export async function setupPickerMux({
       ? paths.serviceConfigPath
       : path.join(path.resolve(sourceRoot), "lmstudio-picker.config.json");
   const pausedWithEdits = initialStatus.status === "deactivated-changed";
-  if (pausedWithEdits && (setupConfigPath !== undefined || fixedSetupConfig !== undefined)) {
+  if (pausedWithEdits && !recoverRetainedProvider && (setupConfigPath !== undefined || fixedSetupConfig !== undefined)) {
     throw new CompanionControlError("CONFIGURATION_CONFLICT");
   }
-  const retainedConfig = pausedWithEdits ? await readCompanionServiceConfigSnapshot({ paths }) : undefined;
+  const retainedConfig = pausedWithEdits && !recoverRetainedProvider ? await readCompanionServiceConfigSnapshot({ paths }) : undefined;
   const loadEffectiveConfig = () => retainedConfig?.config ?? fixedSetupConfig ?? loadConfigImpl(effectiveConfigPath);
   const preflightConfig = await loadEffectiveConfig();
   let discovery;
@@ -3545,6 +3562,7 @@ export async function setupPickerMux({
     sourceRoot,
     paths: distributionPaths,
     ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+    ...(recoverRetainedProvider ? { allowRetainedLauncher: true } : {}),
     async beforeControlCommit() {
       await assertNoPendingFullRefreshImpl();
       await configurationPreflightImpl();
@@ -3603,6 +3621,7 @@ export async function setupPickerMux({
         sourceRoot: distributionRoot,
         integrationSwitchReceipt,
         ...(reactivationReceipt ? { reactivationReceipt } : {}),
+        ...(recoverRetainedProvider ? { recoverRetainedProvider: true } : {}),
         expectedServiceConfig: retainedConfig?.bytes ?? fixedExpectedServiceConfig,
         beforeServiceConfigCommit: assertActivationAllowed,
         beforeConfigCommit: () => assertActivationAllowed(configurationActivationPreflightImpl),
@@ -3664,6 +3683,10 @@ export async function runPickerMuxCompanion(argv, {
   };
   const installedConfig = () => loadCompanionServiceConfig({ paths });
   const lmStudioDefaultPreview = () => lmStudioDefaultPreviewImpl({ paths, sourceRoot });
+  const localProviderMode = (snapshot) => {
+    const reactivating = snapshot.managedConfig?.status === RETAINED_LOCAL_PROVIDER_STATUS;
+    return { fresh: snapshot.installation.status === "not-installed" && !reactivating, reactivating };
+  };
   const certificationProgress = (onProgress) => (event) => onProgress({ phase: "certifying", current: event.index, total: event.total, elapsedMs: event.elapsedMs });
   const defaults = {
     async refresh() {
@@ -3765,19 +3788,19 @@ export async function runPickerMuxCompanion(argv, {
       return { status: "applied", version: result.version, updated: true, restartRequired: true, certificationIncomplete: result.certification?.status === "incomplete" };
     },
     "local-provider-settings"(_request, { snapshot }) {
-      return localProviderSettingsImpl({ paths, fresh: snapshot.installation.status === "not-installed" });
+      return localProviderSettingsImpl({ paths, fresh: localProviderMode(snapshot).fresh });
     },
     "local-provider-preview"(request, { snapshot, providerUpgrade }) {
       return localProviderPreviewImpl({
-        paths, sourceRoot, fresh: snapshot.installation.status === "not-installed", selection: request.localProvider,
+        paths, sourceRoot, ...localProviderMode(snapshot), selection: request.localProvider,
         ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
       });
     },
     async "local-provider-apply"(request, { onProgress, snapshot, providerUpgrade }) {
-      const fresh = snapshot.installation.status === "not-installed";
+      const { fresh, reactivating } = localProviderMode(snapshot);
       const assertPreview = async () => {
         const preview = await localProviderPreviewImpl({
-          paths, sourceRoot, fresh, selection: request.localProvider,
+          paths, sourceRoot, fresh, reactivating, selection: request.localProvider,
           ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
         });
         if (!preview.canApply || preview.status !== "ready" ||
@@ -3793,12 +3816,16 @@ export async function runPickerMuxCompanion(argv, {
         setupConfig: preview.targetConfig,
         expectedServiceConfig: preview.installedBytes,
         ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+        ...(reactivating ? {
+          recoverRetainedProvider: true,
+          expectedReactivationPreviewToken: preview.integrationToken,
+        } : {}),
         paths,
         distributionPaths,
         codexPath,
         configurationPreflightImpl: assertPreview,
-        ...(fresh ? { configurationActivationPreflightImpl: () => localProviderIntegrationImpl({
-          paths, fresh, integrationToken: preview.integrationToken,
+        ...(fresh || reactivating ? { configurationActivationPreflightImpl: () => localProviderIntegrationImpl({
+          paths, fresh, reactivating, integrationToken: preview.integrationToken,
         }) } : {}),
         assertNoPendingFullRefreshImpl: noRecovery,
         onProgress: certificationProgress(onProgress),

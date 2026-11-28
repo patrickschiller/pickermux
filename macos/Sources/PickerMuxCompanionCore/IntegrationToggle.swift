@@ -1,6 +1,11 @@
 import Foundation
 
 extension CompanionSnapshot {
+  public var hasRetainedLocalProviderRecovery: Bool {
+    installation.status == "not-installed" && managedConfig.status == "deactivated-alias-missing" &&
+      integration.status == "conflict" && actions.contains(.localProviderSettings)
+  }
+
   var hasPausedConfigurationChanges: Bool {
     state == "inactive" && installation.status == "installed" &&
       managedConfig.status == "deactivated-changed" && integration.status == "none"
@@ -56,6 +61,10 @@ public struct IntegrationToggleState {
     } else if !knownRecovery {
       label = "Repair needs attention"
       guidance = "Review and complete the pending repair before changing the integration."
+    } else if snapshot.hasRetainedLocalProviderRecovery {
+      label = "Paused setup needs review"
+      guidance = closed ? "Choose a provider in Config to restore the paused PickerMux setup." :
+        "Fully quit Codex with Command-Q, then choose a provider in Config to restore PickerMux."
     } else if legacyPausedConflict {
       label = "Integration needs review"
       guidance = closed ? "Review any available backend update in Config to check the paused Codex settings." :

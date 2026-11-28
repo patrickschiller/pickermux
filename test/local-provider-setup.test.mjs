@@ -9,6 +9,7 @@ import test from "node:test";
 
 import { loadBridgeConfig, validateBridgeConfig } from "../src/bridge-config.mjs";
 import { runPickerMuxCompanion, setupPickerMux } from "../src/cli.mjs";
+import { deactivateManagedConfiguration, getConfigStatus, installConfig } from "../src/config-manager.mjs";
 import {
   distributionDigest,
   setupManagedDistribution,
@@ -198,6 +199,89 @@ test("companion routes fresh choices through setup and aborts stale consent befo
   });
   assert.equal(stale.code, "CONFIGURATION_CONFLICT");
   assert.equal(setupCalls, 1);
+});
+
+test("reviewed retained setup goes directly from a paused LM Studio config to Ollama", async (t) => {
+  const { paths, bundled, save } = await fixture(t);
+  const options = {
+    ...paths,
+    model: bundled.bridge.defaultModel,
+    modelProvider: "model_bridge",
+    modelReasoningEffort: bundled.bridge.reasoningEffort,
+    modelCatalogJson: path.join(paths.installDirectory, "models.json"),
+    provider: { id: "model_bridge", name: "PickerMux", baseUrl: "http://127.0.0.1:4210/v1" },
+  };
+  await writeFile(paths.configPath, 'sandbox_mode = "workspace-write"\n');
+  await installConfig(options);
+  await deactivateManagedConfiguration(paths);
+  const originalState = JSON.parse(await readFile(paths.statePath));
+  const editedNative = 'sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n';
+  await writeFile(paths.configPath, editedNative);
+  await save(bundled);
+  const retainedService = await readFile(paths.serviceConfigPath);
+  assert.equal((await getConfigStatus(paths)).status, "suspension-conflict");
+  assert.equal((await getConfigStatus({ ...paths, allowMissingHistoricalAlias: true })).status, "deactivated-changed");
+  let transactions = 0;
+  let activated = 0;
+  const run = (action, payload = {}) => runPickerMuxCompanion(["run"], {
+    paths, sourceRoot, codexPath: "/fixture/Codex",
+    statusImpl: async () => ({
+      actions: ["local-provider-settings", "local-provider-preview", "local-provider-apply"],
+      installation: { status: "not-installed" }, managedConfig: { status: "deactivated-alias-missing" },
+      desktop: { status: "stopped" },
+    }),
+    validateDistributionImpl: async () => assert.fail("there is no active distribution receipt"),
+    assertNoPendingFullRefreshImpl: async () => {},
+    setupImpl: async (setup) => {
+      assert.equal(setup.recoverRetainedProvider, true);
+      assert.deepEqual(setup.expectedServiceConfig, retainedService);
+      return setupPickerMux({
+        ...setup,
+        desktopRunningImpl: async () => false,
+        accountCacheImpl: async () => {},
+        discoverImpl: async ({ config }) => {
+          assert.equal(config.providers[0].kind, "ollama-chat");
+          return { models: [{ id: "ollama/publisher/gemma3:4b" }], providers: [] };
+        },
+        setupImpl: async ({ allowRetainedLauncher, beforeControlCommit, activate }) => {
+          assert.equal(allowRetainedLauncher, true);
+          transactions += 1;
+          await beforeControlCommit();
+          return { ...await activate({ distributionRoot: sourceRoot, version: "0.50.1" }), version: "0.50.1" };
+        },
+        installImpl: async (install) => {
+          assert.equal(install.recoverRetainedProvider, true);
+          assert.deepEqual(install.expectedServiceConfig, retainedService);
+          assert.equal(install.config.localProviderProfiles.lmstudio.kind, "lmstudio-responses");
+          await install.beforeServiceConfigCommit();
+          await save(install.config);
+          await installConfig({ ...options, reactivationReceipt: install.reactivationReceipt,
+            beforeConfigCommit: install.beforeConfigCommit });
+          activated += 1;
+          return { restartRequired: true };
+        },
+      });
+    },
+    input: Readable.from([JSON.stringify({ schemaVersion: 1, action, ...payload })]),
+    output: { write() {} }, progressOutput: { write() {} },
+  });
+  assert.equal((await run("local-provider-settings")).data.localProviderKind, "lmstudio");
+  const review = await run("local-provider-preview", { localProvider: ollama });
+  assert.equal(review.ok, true);
+  await writeFile(paths.configPath, editedNative + "# a concurrent native edit\n");
+  const apply = (result) => run("local-provider-apply", {
+    localProvider: ollama, confirmation: consent, previewToken: result.data.previewToken,
+  });
+  assert.equal((await apply(review)).code, "CONFIGURATION_CONFLICT");
+  assert.equal(transactions, 0);
+  const currentReview = await run("local-provider-preview", { localProvider: ollama });
+  assert.equal((await apply(currentReview)).ok, true);
+  assert.equal(activated, 1);
+  assert.match(await readFile(paths.configPath, "utf8"), /# a concurrent native edit/u);
+  assert.equal((await getConfigStatus(paths)).status, "installed");
+  const activeState = JSON.parse(await readFile(paths.statePath));
+  assert.equal(activeState.backupPath, originalState.backupPath);
+  assert.deepEqual(activeState.priorAssignments, originalState.priorAssignments);
 });
 
 test("installed local provider operations require the receipt-active source", async (t) => {

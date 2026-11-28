@@ -11,13 +11,14 @@ import { loadBundledCatalog, loadCodexClientVersion } from "./catalog.mjs";
 import { checkCurrentCompatibility } from "./compatibility-manifest.mjs";
 import { getConfigStatus, previewConfigIntegration } from "./config-manager.mjs";
 import { isCodexDesktopRunning } from "./codex-desktop-state.mjs";
-import { validateDistributionInstallation } from "./distribution-installer.mjs";
+import { validateDistributionInstallation, verifyRetainedLauncher } from "./distribution-installer.mjs";
 import { FULL_REFRESH_PHASES, readFullRefreshCheckpoint } from "./full-refresh.mjs";
 import { BUNDLED_LMSTUDIO_SETUP_CHANGES, providerConfigurationStatus } from "./native-only-setup.mjs";
 import {
   LOCAL_PROVIDER_CONFIGURATIONS,
   LOCAL_PROVIDER_KINDS,
   LOCAL_PROVIDER_SETUP_CAPABILITY,
+  RETAINED_LOCAL_PROVIDER_STATUS,
   localProviderConfigurationKind,
   projectLocalProviderSelection,
 } from "./local-provider-setup.mjs";
@@ -100,7 +101,7 @@ const PREVIEW_TOKEN_PATTERN = /^[0-9a-f]{64}$/u;
 const STATUS_ENUMS = Object.freeze({
   desktop: ["running", "stopped", "unknown"],
   installation: ["installed", "not-installed", "invalid", "unknown"],
-  managedConfig: ["installed", "installed-marker-recovered", "not-installed", "deactivated", "deactivated-changed", "suspended", "suspension-conflict", "integration-conflict", "modified", "inconsistent", "invalid-state", "unreadable-config", "orphaned-managed-block", "unknown"],
+  managedConfig: ["installed", "installed-marker-recovered", "not-installed", "deactivated", "deactivated-changed", RETAINED_LOCAL_PROVIDER_STATUS, "suspended", "suspension-conflict", "integration-conflict", "modified", "inconsistent", "invalid-state", "unreadable-config", "orphaned-managed-block", "unknown"],
   service: ["running", "stopped", "not-installed", "runtime-missing", "unhealthy", "unreachable", "update-required", "unavailable", "unknown"],
   compatibility: ["not-installed", "compatible", "update-required", "unavailable", "unknown"],
   accountCache: ["ready", "refresh-required", "unavailable", "unknown"],
@@ -506,10 +507,15 @@ export async function collectCompanionStatus({ probes = {}, probeTimeoutMs = 5_0
   }
   const freshLocalSetup = notInstalled && snapshot.providerConfiguration.status === "not-installed" &&
     snapshot.integration.status === "none" && knownRecovery;
+  const retainedLocalSetup = snapshot.installation.status === "not-installed" &&
+    snapshot.managedConfig.status === RETAINED_LOCAL_PROVIDER_STATUS &&
+    snapshot.integration.status === "conflict" && snapshot.service.status === "stopped" &&
+    knownRecovery && ["native-only", ...LOCAL_PROVIDER_KINDS].includes(snapshot.localProviderKind) &&
+    ["native-only", "external"].includes(snapshot.providerConfiguration.status);
   const activeLocalSettings = installed && healthyConfig && snapshot.integration.status === "pickermux" &&
     !configurationConflict && LOCAL_PROVIDER_CONFIGURATIONS.includes(snapshot.localProviderKind);
-  if (freshLocalSetup || activeLocalSettings) snapshot.actions.push("local-provider-settings");
-  const canSetLocal = freshLocalSetup ||
+  if (freshLocalSetup || retainedLocalSetup || activeLocalSettings) snapshot.actions.push("local-provider-settings");
+  const canSetLocal = freshLocalSetup || retainedLocalSetup ||
     (activeLocalSettings && ready && snapshot.localProviderKind !== "custom");
   if (canSetLocal && snapshot.desktop.status === "stopped" && snapshot.accountCache.status === "ready") {
     snapshot.actions.push("local-provider-preview", "local-provider-apply");
@@ -535,7 +541,20 @@ export function createCompanionReadOnlyProbes({ paths, distributionPaths, fullRe
   const loadConfig = () => configPromise ??= config === undefined ? loadCompanionServiceConfig({ paths }) : Promise.resolve(config);
   const client = () => clientPromise ??= loadCodexClientVersion({ codexPath, execFileImpl: executeReadOnlyProbe });
   const configurationPaths = () => ({ configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory });
-  const managed = () => managedPromise ??= getConfigStatus(configurationPaths());
+  const managed = () => managedPromise ??= (async () => {
+    const paths = configurationPaths();
+    const normal = await getConfigStatus(paths);
+    if (normal.status !== "suspension-conflict" ||
+        (await installation().catch(() => null))?.installed !== false) return normal;
+    const repair = await getConfigStatus({ ...paths, allowMissingHistoricalAlias: true });
+    if (!repair.healthy || repair.status !== "deactivated-changed") return normal;
+    try {
+      await verifyRetainedLauncher(distributionPaths);
+    } catch {
+      return normal;
+    }
+    return { ...repair, status: RETAINED_LOCAL_PROVIDER_STATUS };
+  })();
   const installation = () => installationPromise ??= (async () => {
     try { await lstat(distributionPaths.applicationDirectory); } catch (error) {
       if (error?.code === "ENOENT") return { installed: false };
@@ -548,7 +567,9 @@ export function createCompanionReadOnlyProbes({ paths, distributionPaths, fullRe
     desktop: () => isCodexDesktopRunning({ execFileImpl: executeReadOnlyProbe }),
     installation,
     providerConfiguration: async () => {
-      if ((await installation()).installed !== true) return { status: "not-installed" };
+      if ((await installation()).installed !== true && (await managed()).status !== RETAINED_LOCAL_PROVIDER_STATUS) {
+        return { status: "not-installed" };
+      }
       const configuration = await loadConfig();
       return {
         ...providerConfigurationStatus(configuration),

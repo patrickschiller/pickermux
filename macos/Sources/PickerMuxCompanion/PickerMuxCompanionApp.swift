@@ -289,8 +289,10 @@ final class CompanionController: ObservableObject {
             : "Loaded models will be discovered. Setup may send live certification prompts."
           let upgrade = backendUpgradeAvailable && localProviderSnapshot?.usesBundledBackend == true
             ? " This also updates the installed PickerMux backend." : ""
+          let recovery = localProviderSnapshot?.hasRetainedLocalProviderRecovery == true
+            ? " PickerMux will restore the paused integration and retain the original backup and your other Codex settings." : ""
           let accepted = await confirmation(title: "Use \(profile.kind.title) in Codex?",
-            text: "\(endpoint)\n\n\(detail)\n\nPickerMux will update the model picker.\(upgrade) Keep Codex fully quit until setup finishes.",
+            text: "\(endpoint)\n\n\(detail)\n\nPickerMux will update the model picker.\(upgrade)\(recovery) Keep Codex fully quit until setup finishes.",
             button: "Use \(profile.kind.title)")
           if accepted {
             busy = .localProviderApply
@@ -1080,7 +1082,8 @@ struct CompanionPanel: View {
         }
         if controller.snapshot?.supportsLocalProviderSetup == true &&
           controller.snapshot?.installation.status == "not-installed" {
-          Button("Choose local provider…") { controller.showConfig() }
+          Button(controller.snapshot?.hasRetainedLocalProviderRecovery == true
+            ? "Restore local provider…" : "Choose local provider…") { controller.showConfig() }
             .buttonStyle(.link)
             .padding(.horizontal, 14)
             .padding(.bottom, 6)

@@ -67,6 +67,12 @@ To switch from an older active local setup, use **Config → Local provider**
 in the new app. Confirming the preset can update the backend and publish the
 new provider in the same operation. Keep the selected server running.
 
+PickerMux 0.50.1 can also offer a provider review for a verified paused setup
+whose historical provider table and installed backend are missing. With
+Codex fully closed, keep the target server running and review the preset
+under **Config → Local provider**.
+[Paused local-provider setup recovery](docs/TROUBLESHOOTING.md#restore-a-paused-local-provider-setup).
+
 If Codex settings changed while PickerMux was off and the older backend
 reports an integration conflict, use **Config → Update installed backend…**
 in the new app with Codex fully closed. Review which native picker settings
@@ -146,7 +152,7 @@ accumulated totals and retains the latest request.
 
 ## Switch between LM Studio and Ollama
 
-In PickerMux 0.50.0, fully quit Codex, open **Config → Local provider**, and
+From PickerMux 0.50.0, fully quit Codex, open **Config → Local provider**, and
 choose **LM Studio** or **Ollama**. Review the local port and, for Ollama,
 enter the exact installed model tags and their context setting. Confirm the
 change, reopen Codex, and select the model in the picker.
