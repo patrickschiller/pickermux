@@ -3,6 +3,7 @@ import {
   DiscoveryHttpError,
   classifyDiscoveryFailure,
 } from "./discovery.mjs";
+import { measureOllamaThinkProfile } from "./ollama-thinking.mjs";
 
 const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
 // 0.18.1 fixed tagged :local lookups in /api/show.
@@ -121,13 +122,13 @@ export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
         upstreamId: model.id,
         providerId: provider.id,
         providerKind: provider.kind,
+        providerBaseUrl: provider.baseUrl,
         displayName: model.displayName,
         type: "llm",
         contextWindow: model.contextWindow,
         source: "ollama-chat",
         capabilities: {},
-        reasoningEffort: "none",
-        reasoningEfforts: ["none"],
+        ...measureOllamaThinkProfile(details),
       });
     }
     return models;

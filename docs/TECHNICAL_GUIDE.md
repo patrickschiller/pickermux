@@ -18,7 +18,7 @@ credentials. Dedicated adapters translate supported provider APIs.
 | --- | --- | --- |
 | `lmstudio-responses` | Loaded LLMs with measured metadata, or an explicit allowlist. | Responses routing, model-bound tools, and LM Studio-specific adapters. |
 | `openai-responses` | Explicit allowlist verified against the provider's `/models` response. | Responses routing and model-bound tools for compatible local or remote providers. |
-| `ollama-chat` | Allowlisted local model tags verified through Ollama’s native API. | Text chat over `/api/chat`, token counts, and measured output speed. |
+| `ollama-chat` | Allowlisted local model tags verified through Ollama’s native API. | Text chat over `/api/chat`, model-reported reasoning choices, token counts, and measured output speed. |
 | `mlx-chat-completions` | Explicit immutable profiles on Apple-silicon loopback. | Experimental text and reviewed model-bound function tools; no reasoning, media, or compaction. |
 
 Responses providers must implement the required Responses contract, including applicable

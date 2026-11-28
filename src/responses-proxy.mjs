@@ -299,7 +299,9 @@ const PUBLIC_ERROR_CODES = new Set([
   "MODEL_CERTIFICATION_PENDING",
   "MODEL_NOT_CERTIFIED",
   "NOT_FOUND",
+  "OLLAMA_GENERATION_FAILED",
   "OLLAMA_REQUEST_UNSUPPORTED",
+  "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
   "PROVIDER_CREDENTIAL_UNAVAILABLE",
   "SEARCH_MODEL_UNAVAILABLE",
   "SEARCH_SERVICE_ERROR",
@@ -1144,10 +1146,8 @@ function externalBody(body, route, maxBytes, {
     }
   }
 
-  if (
-    route.reasoningEffort !== undefined ||
-    route.reasoningEfforts !== undefined
-  ) {
+  if (route.providerKind !== "ollama-chat" &&
+      (route.reasoningEffort !== undefined || route.reasoningEfforts !== undefined)) {
     const reasoning =
       body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
         ? { ...body.reasoning }
@@ -1341,7 +1341,9 @@ function publicProxyError(error) {
     SEARCH_MODEL_UNAVAILABLE: "The configured native web search model is unavailable",
     SEARCH_SERVICE_ERROR: "The native web search service could not complete the request",
     NOT_FOUND: "Endpoint not found",
+    OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
     OLLAMA_REQUEST_UNSUPPORTED: "This Ollama model supports local text chat; start a new chat for requests with tool history, attachments or compacted context",
+    OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call on a text-only route. Choose a native Codex model or a tool-certified provider for tasks requiring tools",
     UNKNOWN_MODEL: "The requested model is not configured",
     UPSTREAM_ABORTED: "The upstream response ended unexpectedly",
     UPSTREAM_HEADERS_TIMEOUT: "The upstream service did not send response headers before the time limit",
@@ -2092,6 +2094,7 @@ export function createResponsesProxy({
           target = new URL("/api/chat", base);
           ollamaResponse = {
             model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
+            reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
           };
         }
         if (route.providerKind === "mlx-chat-completions") {

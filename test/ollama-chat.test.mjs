@@ -101,6 +101,46 @@ test("Ollama projects exact local model, plain text history, and bounded generat
   });
 });
 
+test("Ollama sends only the reviewed model's exact reasoning selections", () => {
+  const named = {
+    ...route,
+    reasoningEffort: "medium",
+    reasoningEfforts: ["none", "low", "medium", "xhigh"],
+    ollamaThinkByEffort: { none: false, low: "low", medium: "medium", xhigh: "xhigh" },
+  };
+  assert.equal(JSON.parse(createOllamaChatRequest({ input: "Hi" }, named)).think, "medium");
+  for (const [effort, think] of Object.entries(named.ollamaThinkByEffort)) {
+    const body = { input: "Hi", reasoning: { effort, summary: "auto" } };
+    const projected = JSON.parse(createOllamaChatRequest(body, named));
+    assert.equal(projected.think, think);
+    assert.equal(projected.model, `${upstreamModel}:local`);
+    assert.equal(Object.hasOwn(projected, "reasoning"), false);
+  }
+  const toggle = {
+    ...route, reasoningEffort: "high", reasoningEfforts: ["none", "high"],
+    ollamaThinkByEffort: { none: false, high: true },
+  };
+  assert.equal(JSON.parse(createOllamaChatRequest({ input: "Hi" }, toggle)).think, true);
+
+  for (const selection of [
+    { effort: "high", route: named },
+    { effort: "xhigh", route: toggle },
+    { effort: "ultra", route: { ...named, ollamaThinkByEffort: { ultra: "ultra" } } },
+    { effort: null, route: named },
+    { effort: { toString: "invalid" }, route: named },
+    { effort: "constructor", route: named },
+    { effort: "medium", route: { ...named, ollamaThinkByEffort: { medium: "other" } } },
+    { effort: "xhigh", route: { ...named, ollamaThinkByEffort: { xhigh: true } } },
+    { effort: "none", route: { ...named, ollamaThinkByEffort: { none: true } } },
+    { effort: "none", route: { ...named, ollamaThinkByEffort: null } },
+  ]) {
+    assert.throws(
+      () => createOllamaChatRequest({ input: "Hi", reasoning: { effort: selection.effort } }, selection.route),
+      { statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED" },
+    );
+  }
+});
+
 test("Ollama refuses unsupported request semantics before creating a provider body", () => {
   const invalid = [
     { previous_response_id: "resp_opaque" },
@@ -132,11 +172,12 @@ test("Ollama translates JSON and reports the native generation time with token c
   const native = completed("Hallo", { eval_duration: 200_600_000 });
   native.message.thinking = "model-private thinking";
   const result = transformOllamaChatJson(line(native), {
-    ...modelResponse, onGenerationDuration: (value) => timings.push(value),
+    ...modelResponse, reasoningEffort: "xhigh", onGenerationDuration: (value) => timings.push(value),
   });
   const response = JSON.parse(result);
   assert.equal(response.model, model);
   assert.equal(response.status, "completed");
+  assert.deepEqual(response.reasoning, { effort: "xhigh", summary: null });
   assert.equal(response.output[0].content[0].text, "Hallo");
   assert.deepEqual(response.usage, {
     input_tokens: 10,
@@ -175,7 +216,7 @@ test("Ollama leaves unavailable measurements unset and counts token-limit respon
 test("Ollama streams incremental UTF-8 text and defers checked terminal events until EOF", () => {
   const timings = [];
   const stream = createOllamaChatSseTransformer({
-    ...modelResponse, onGenerationDuration: (value) => timings.push(value),
+    ...modelResponse, reasoningEffort: "low", onGenerationDuration: (value) => timings.push(value),
   });
   const first = line(record("Grüß dich, ", {
     message: { role: "assistant", content: "Grüß dich, ", thinking: "private reasoning" },
@@ -188,6 +229,7 @@ test("Ollama streams incremental UTF-8 text and defers checked terminal events u
     "response.content_part.added", "response.output_text.delta",
   ]);
   assert.equal(live.at(-1).delta, "Grüß dich, ");
+  assert.deepEqual(live[0].response.reasoning, { effort: "low", summary: null });
   assert.doesNotMatch(JSON.stringify(live), /private reasoning/u);
   const terminal = line(completed("🌍!", { done_reason: "length" }));
   assert.deepEqual(stream.push(terminal), []);
@@ -197,6 +239,7 @@ test("Ollama streams incremental UTF-8 text and defers checked terminal events u
   const ending = decodeEvents(stream.finish());
   assert.equal(ending[0].delta, "🌍!");
   assert.equal(ending.at(-1).type, "response.incomplete");
+  assert.deepEqual(ending.at(-1).response.reasoning, { effort: "low", summary: null });
   assert.equal(ending.at(-1).response.output[0].content[0].text, "Grüß dich, 🌍!");
   assert.equal(ending.at(-1).response.usage.total_tokens, 22);
   assert.equal(ending.at(-1).response.usage.output_tokens_details, null);
@@ -210,9 +253,12 @@ test("Ollama rejects wrong-model, remote, tool, malformed and duplicate response
   for (const body of [
     completed("Private", { model: upstreamModel }),
     completed("Private", { remote_host: "https://remote.invalid" }),
-    completed("Private", { message: { role: "assistant", content: "", tool_calls: [{ function: {} }] } }),
+    completed("Private", { message: { role: "assistant", content: "", tool_calls: "invalid" } }),
     completed("Private", { message: { role: "assistant", content: "", thinking: true } }),
     completed("Private", { done_reason: "load" }),
+    { error: "private", status: 200 },
+    { error: "private", unexpected: true },
+    { unexpected: { tool_calls: [{ function: {} }] } },
     record("Private"),
   ]) {
     assert.throws(() => transformOllamaChatJson(line(body), modelResponse), {
@@ -231,6 +277,40 @@ test("Ollama rejects wrong-model, remote, tool, malformed and duplicate response
   }
 });
 
+test("Ollama redacts reported generation failures and rejects unsolicited model tools", () => {
+  const unexpectedTool = completed("", {
+    message: {
+      role: "assistant", content: "",
+      tool_calls: [{ function: { name: "private-tool", arguments: { nested: ["private-argument"] } } }],
+    },
+  });
+  const recorded = [];
+  for (const [body, code] of [
+    [{ error: "private-runner-error" }, "OLLAMA_GENERATION_FAILED"],
+    [{ error: "private-runner-error", status: 500 }, "OLLAMA_GENERATION_FAILED"],
+    [unexpectedTool, "OLLAMA_TOOL_OUTPUT_UNSUPPORTED"],
+  ]) {
+    const frame = line(body);
+    const assertFixedError = (error) => {
+      assert.equal(error.statusCode, 502);
+      assert.equal(error.code, code);
+      assert.equal(error.cause, undefined);
+      assert.doesNotMatch(error.message, /private-/u);
+      return true;
+    };
+    const options = { ...modelResponse, onProjectedResponse: (...args) => recorded.push(args) };
+    assert.throws(() => transformOllamaChatJson(frame, options), assertFixedError);
+    const stream = createOllamaChatSseTransformer(options);
+    assert.ok(stream.push(line(record("Partial answer"))).length > 0);
+    assert.throws(() => stream.push(frame), assertFixedError);
+    assert.equal(stream.hasTerminalEvent(), false);
+  }
+  assert.deepEqual(recorded, []);
+  const toolText = 'Explain the literal JSON key "tool_calls": []';
+  const response = JSON.parse(transformOllamaChatJson(line(completed(toolText)), modelResponse));
+  assert.equal(response.output[0].content[0].text, toolText);
+});
+
 test("Ollama rejects broken streams without producing a terminal measurement", () => {
   const timings = [];
   for (const chunks of [
@@ -239,7 +319,6 @@ test("Ollama rejects broken streams without producing a terminal measurement", (
     [line(completed("terminal")), line(record("unexpected tail"))],
     [line(completed("terminal")), line(completed("duplicate"))],
     [line(completed("terminal")), Buffer.from([0xc3])],
-    [Buffer.from('{"error":"a private provider error"}\n')],
   ]) {
     const stream = createOllamaChatSseTransformer({
       ...modelResponse, onGenerationDuration: (value) => timings.push(value),

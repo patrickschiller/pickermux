@@ -727,6 +727,18 @@ test("0.50.0 offers local provider presets and usage telemetry as a verified DMG
   });
 });
 
+test("0.50.2 release notes describe the reported Ollama reasoning choices", async (t) => {
+  const value = await fixture(t, "0.50.2");
+  const tag = "v0.50.2";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /reported reasoning settings in Codex/u);
+  assert.match(body, /native thinking setting over `\/api\/chat`/u);
+  assert.match(body, /\*\*High\*\* for \*\*Thinking on \(Ollama\)\*\*/u);
+  assert.match(body, /OLLAMA_GENERATION_FAILED.*OLLAMA_TOOL_OUTPUT_UNSUPPORTED.*HTTP 200/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

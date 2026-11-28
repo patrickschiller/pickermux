@@ -163,6 +163,13 @@ the same local API. PickerMux remembers both provider presets and uses the
 one you applied. Use a custom configuration for multiple external providers.
 [Provider setup](docs/CONFIGURATION.md#local-provider-presets).
 
+PickerMux 0.50.2 exposes the reasoning settings reported by each supported
+Ollama model in the Codex picker. For an on/off model, **High** means
+**Thinking on (Ollama)**. For GitHub or shell tasks, use a native Codex
+model or a tool-certified route with the required tools.
+[Ollama reasoning settings](docs/CONFIGURATION.md#ollama-reasoning-settings),
+[Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
+
 ## Optional providers and voice
 
 Custom local or remote Responses providers use explicit model allowlists and

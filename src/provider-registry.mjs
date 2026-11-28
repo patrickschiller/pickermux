@@ -1,7 +1,8 @@
 import { normalizeMlxCapabilities, supportsMlxTools } from "./mlx-capabilities.mjs";
 
 import { validateBridgeConfig } from "./bridge-config.mjs";
-import { MODEL_DEFAULT_REASONING_DESCRIPTION } from "./catalog.mjs";
+import { MODEL_DEFAULT_REASONING_DESCRIPTION, publishedOllamaThinkProfile } from "./catalog.mjs";
+import { OLLAMA_PLAIN_THINKING } from "./ollama-thinking.mjs";
 
 export const NATIVE_CODEX_BASE_URL =
   "https://chatgpt.com/backend-api/codex";
@@ -19,6 +20,7 @@ function freezeRoute(route) {
   if (route.reasoningEfforts) Object.freeze(route.reasoningEfforts);
   if (route.reasoningEffortMap) Object.freeze(route.reasoningEffortMap);
   if (route.reasoningOmitEfforts) Object.freeze(route.reasoningOmitEfforts);
+  if (route.ollamaThinkByEffort) Object.freeze(route.ollamaThinkByEffort);
   return Object.freeze(route);
 }
 
@@ -102,6 +104,7 @@ function configuredExternalRoutes(config) {
       if (configuredModel.reasoningEffortMap !== undefined) {
         route.reasoningEffortMap = { ...configuredModel.reasoningEffortMap };
       }
+      if (provider.kind === "ollama-chat") route.ollamaThinkByEffort = OLLAMA_PLAIN_THINKING.ollamaThinkByEffort;
       routes.push(freezeRoute(route));
     }
   }
@@ -184,6 +187,12 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
       live?.contextWindow === configuredModel?.contextWindow &&
       (configuredModel?.mlxProfileDigest === undefined ||
         live?.capabilities?.mlxProfileDigest === configuredModel.mlxProfileDigest);
+    const ollamaThink = ollama ? publishedOllamaThinkProfile(catalogModel, {
+      slug: catalogModel.slug,
+      contextWindow: configuredModel.contextWindow,
+      upstreamModel,
+      baseUrl: provider.baseUrl,
+    }) : undefined;
     const mlxCapabilities = mlxIdentityMatches ? normalizeMlxCapabilities(live.capabilities) : {};
     const mlxTools = mlxIdentityMatches && supportsMlxTools(mlxCapabilities) &&
       isCurrentBridgeCatalogModel(catalogModel);
@@ -202,9 +211,9 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
       model.type = live.type ?? model.type;
       model.contextWindow = live.contextWindow ?? model.contextWindow;
     }
-    const reasoningEffort = fixedModelProfile ? "none" :
+    const reasoningEffort = fixedModelProfile ? ollamaThink?.reasoningEffort ?? "none" :
       live?.reasoningEffort ?? configuredModel?.reasoningEffort ?? catalogProfile.reasoningEffort;
-    const reasoningEfforts = fixedModelProfile ? ["none"] :
+    const reasoningEfforts = fixedModelProfile ? ollamaThink?.reasoningEfforts ?? ["none"] :
       live?.reasoningEfforts ?? configuredModel?.reasoningEfforts ?? catalogProfile.reasoningEfforts;
     const reasoningEffortMap = fixedModelProfile ? undefined :
       live?.reasoningEffortMap ??
@@ -237,6 +246,7 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
         catalogModel.supports_search_tool === true &&
         isCurrentBridgeCatalogModel(catalogModel),
       ...(mlx ? { mlxCapabilities: Object.freeze({ ...mlxCapabilities }) } : {}),
+      ...(ollamaThink ? { ollamaThinkByEffort: { ...ollamaThink.ollamaThinkByEffort } } : {}),
       model,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(reasoningEfforts?.length ? { reasoningEfforts: [...reasoningEfforts] } : {}),

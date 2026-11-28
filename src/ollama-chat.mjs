@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 
+import {
+  normalizeOllamaThinkProfile,
+  OLLAMA_PLAIN_THINKING,
+  OLLAMA_REASONING_EFFORTS,
+} from "./ollama-thinking.mjs";
 import { ResponseTransformError } from "./responses-transform.mjs";
 import { isTokenGenerationDuration, TOKEN_GENERATION_MAX_DURATION_MS } from "./token-usage.mjs";
 
@@ -42,6 +47,12 @@ function requestAssert(condition) {
 
 function responseAssert(condition) {
   if (!condition) throw new ResponseTransformError("The Ollama response has an unsupported format");
+}
+
+function ollamaResponseError(code, message) {
+  const error = new ResponseTransformError(message);
+  error.code = code;
+  return error;
 }
 
 function textContent(content, role) {
@@ -87,6 +98,19 @@ function localName(upstreamModel) {
   return `${upstreamModel}:local`;
 }
 
+function ollamaThinking(body, route) {
+  const requested = body.reasoning?.effort;
+  const effort = requested === undefined ? route.reasoningEffort ?? "none" : requested;
+  const profile = route.ollamaThinkByEffort === undefined
+    ? OLLAMA_PLAIN_THINKING
+    : normalizeOllamaThinkProfile(route);
+  requestAssert(profile && OLLAMA_REASONING_EFFORTS.includes(effort) &&
+    Object.hasOwn(profile.ollamaThinkByEffort, effort) &&
+    (route.reasoningEfforts === undefined ||
+      (Array.isArray(route.reasoningEfforts) && route.reasoningEfforts.includes(effort))));
+  return profile.ollamaThinkByEffort[effort];
+}
+
 export function createOllamaChatRequest(body, route, { maxBytes = MAX_RESPONSE_BYTES } = {}) {
   requestAssert(onlyKeys(body, REQUEST_KEYS) && validName(route?.upstreamModel) &&
     !route.upstreamModel.endsWith(":local") &&
@@ -102,7 +126,6 @@ export function createOllamaChatRequest(body, route, { maxBytes = MAX_RESPONSE_B
     (body.include === undefined || (Array.isArray(body.include) && body.include.length === 0)));
   if (body.reasoning !== undefined && body.reasoning !== null) {
     requestAssert(onlyKeys(body.reasoning, ["effort", "summary"]) &&
-      (body.reasoning.effort === undefined || body.reasoning.effort === "none") &&
       (body.reasoning.summary === undefined || [null, "none", "auto", "concise", "detailed"].includes(body.reasoning.summary)));
   }
   if (body.stream_options !== undefined && body.stream_options !== null) {
@@ -130,7 +153,7 @@ export function createOllamaChatRequest(body, route, { maxBytes = MAX_RESPONSE_B
     model: localName(route.upstreamModel),
     messages: textMessages(body),
     stream: body.stream === true,
-    think: false,
+    think: ollamaThinking(body, route),
     truncate: false,
     shift: false,
     ...(Object.keys(options).length === 0 ? {} : { options }),
@@ -143,13 +166,14 @@ function parseOllamaJson(source) {
   // Bound object depth and key count before parsing. The native text reply
   // contains only an envelope and a scalar-valued message object.
   const objects = [];
-  const keySuffix = /[ \t\r\n]*:/uy;
+  const keySuffix = /[ \t\r\n]*:[ \t\r\n]*/uy;
+  let messageStart;
   try {
     for (const match of source.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\]]/gsu)) {
       const token = match[0];
       if (token === "{") {
         responseAssert(objects.length < 2);
-        objects.push(new Set());
+        objects.push({ keys: new Set(), message: match.index === messageStart });
       } else if (token === "}") {
         responseAssert(objects.length > 0);
         objects.pop();
@@ -157,20 +181,32 @@ function parseOllamaJson(source) {
         responseAssert(token.startsWith('"'));
         keySuffix.lastIndex = match.index + token.length;
         if (!keySuffix.test(source)) continue;
-        const keys = objects.at(-1);
+        const frame = objects.at(-1);
         const key = JSON.parse(token);
-        responseAssert(keys && keys.size < (objects.length === 1 ? RESPONSE_KEYS.length : 3) && !keys.has(key));
-        keys.add(key);
+        responseAssert(frame && !frame.keys.has(key));
+        const valueStart = keySuffix.lastIndex;
+        if (objects.length === 1 && key === "message") messageStart = valueStart;
+        if (frame.message && key === "tool_calls" && source[valueStart] === "[") {
+          // Abort before decoding any tool name, function argument or nested value.
+          throw ollamaResponseError("OLLAMA_TOOL_OUTPUT_UNSUPPORTED", "Ollama returned tool output on a text route");
+        }
+        responseAssert(frame.keys.size < (objects.length === 1 ? RESPONSE_KEYS.length : 3));
+        frame.keys.add(key);
       }
     }
     return JSON.parse(source);
-  } catch {
+  } catch (error) {
+    if (error instanceof ResponseTransformError && error.code === "OLLAMA_TOOL_OUTPUT_UNSUPPORTED") throw error;
     throw new ResponseTransformError("The Ollama response is invalid JSON");
   }
 }
 
 function readChunk(source, upstreamModel) {
   const value = parseOllamaJson(source);
+  if (onlyKeys(value, ["error", "status"]) && typeof value.error === "string" &&
+    (value.status === undefined || (Number.isInteger(value.status) && value.status >= 400 && value.status <= 599))) {
+    throw ollamaResponseError("OLLAMA_GENERATION_FAILED", "Ollama reported a generation failure");
+  }
   responseAssert(onlyKeys(value, RESPONSE_KEYS) && value.model === localName(upstreamModel) &&
     typeof value.created_at === "string" && Number.isFinite(Date.parse(value.created_at)) &&
     typeof value.done === "boolean" &&
@@ -209,12 +245,14 @@ function publishMetrics(value, status, usage, { onProjectedResponse, onGeneratio
   try { onGenerationDuration?.(milliseconds); } catch { /* Observation cannot affect inference. */ }
 }
 
-function responseState(model, upstreamModel) {
+function responseState(model, upstreamModel, reasoningEffort) {
   if (!validName(model) || !validName(upstreamModel)) throw new TypeError("The Ollama route requires exact model names");
+  if (!OLLAMA_REASONING_EFFORTS.includes(reasoningEffort)) throw new TypeError("The Ollama route requires a valid reasoning effort");
   return {
     id: `resp_${randomUUID().replaceAll("-", "")}`,
     itemId: `msg_${randomUUID().replaceAll("-", "")}`,
     model,
+    reasoningEffort,
     created_at: Math.floor(Date.now() / 1000),
   };
 }
@@ -240,7 +278,7 @@ function envelope(state, status, text, usage = null) {
     parallel_tool_calls: false,
     tool_choice: "none",
     tools: [],
-    reasoning: { effort: "none", summary: null },
+    reasoning: { effort: state.reasoningEffort, summary: null },
     text: { format: { type: "text" } },
     store: false,
     usage,
@@ -260,10 +298,10 @@ function terminalStatus(value) {
 }
 
 export function transformOllamaChatJson(buffer, {
-  model, upstreamModel, maxBytes = MAX_RESPONSE_BYTES, onProjectedResponse, onGenerationDuration,
+  model, upstreamModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES, onProjectedResponse, onGenerationDuration,
 } = {}) {
   responseAssert(Buffer.isBuffer(buffer) && buffer.length <= maxBytes);
-  const state = responseState(model, upstreamModel);
+  const state = responseState(model, upstreamModel, reasoningEffort);
   const value = readChunk(decode(new TextDecoder("utf-8", { fatal: true }), buffer), upstreamModel);
   responseAssert(value.done);
   const status = terminalStatus(value);
@@ -275,9 +313,9 @@ export function transformOllamaChatJson(buffer, {
 
 /** Ollama emits NDJSON; produce the Responses lifecycle upon clean EOF. */
 export function createOllamaChatSseTransformer({
-  model, upstreamModel, maxBytes = MAX_RESPONSE_BYTES, onProjectedResponse, onGenerationDuration,
+  model, upstreamModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES, onProjectedResponse, onGenerationDuration,
 } = {}) {
-  const state = responseState(model, upstreamModel);
+  const state = responseState(model, upstreamModel, reasoningEffort);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const text = [];
   let buffered = "";

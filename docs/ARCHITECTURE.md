@@ -79,6 +79,15 @@ with `/api/show`. The route uses Ollama’s local-only model selector and sends
 the configured context window as `num_ctx`. Ollama models enter the catalog
 with a text-only profile and are excluded from tool certification.
 
+When `/api/show` advertises usable thinking controls, PickerMux publishes
+the mapped reasoning selections for that exact local route. Supported named
+levels use their Ollama values. Boolean thinking uses **None** for `false`
+and **High** for `true`, labelled **Thinking on (Ollama)**. Codex supplies
+the selection as the request’s `reasoning.effort`, and the adapter sends the
+matching `think` value. Missing or unrecognized thinking metadata leaves
+the route with its conservative `none` profile.
+[Ollama thinking controls](https://docs.ollama.com/capabilities/thinking).
+
 The adapter projects text instructions and full message history into
 `POST /api/chat`. It translates bounded UTF-8 NDJSON or JSON responses
 into the Responses format. Provider-visible data is limited to the local
@@ -186,12 +195,11 @@ External slugs must begin with their provider namespace, such as
 `lmstudio/qwen/qwen3.8-27b`. An unknown, differently cased, or prefix-only slug
 fails before an upstream request is opened.
 
-LM Studio catalog entries set `supports_reasoning_effort_updates` to false,
+LM Studio and Ollama catalog entries set `supports_reasoning_effort_updates` to false,
 independently of tool certification. Codex uses the selected reasoning effort
 on the request and filters `configuration_update` items from the outgoing
-copy of saved history. LM Studio can then validate the input without the
-native reasoning control. The provider effort mapping and compaction identity
-stay stable. See the [Codex request builder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/client.rs#L1143-L1147)
+copy of saved history. The adapters receive the selected effort without a
+native reasoning control in the message history. See the [Codex request builder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/client.rs#L1143-L1147)
 and [effort selection](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/reasoning_effort.rs#L89-L105).
 
 ## Routing boundary

@@ -201,6 +201,8 @@ configured compatible Responses provider. LM Studio adds loaded-model discovery;
 other providers require a model allowlist. The local ollama-chat provider uses
 Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
 Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
+Ollama discovery reads the model's reported reasoning settings from /api/show.
+To reload those settings, fully quit Codex, refresh the picker, and reopen Codex.
 In the macOS companion, Config → Local provider reviews and switches the
 LM Studio and Ollama presets while Codex is closed.
 It can also review a retained paused setup whose historical alias is missing.

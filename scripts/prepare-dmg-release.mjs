@@ -13,6 +13,12 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.50.2": [
+    "- Select each Ollama model’s reported reasoning settings in Codex. PickerMux sends the matching native thinking setting over `/api/chat`.",
+    "- For a model with an on/off thinking control, choose **High** for **Thinking on (Ollama)**. The Ollama route supports text chat.",
+    "- Distinguish `OLLAMA_GENERATION_FAILED` from `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` when an Ollama response starts with HTTP 200.",
+    "- Upgrade the app and its installed backend, fully quit Codex, refresh the picker, then reopen Codex.",
+  ],
   "0.50.1": [
     "- Restore a verified paused PickerMux setup from Config → Local provider when its historical alias and CLI receipt are missing.",
     "- Confirm the Ollama preset to restore the local picker and activate Ollama in the same operation.",

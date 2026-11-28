@@ -236,6 +236,42 @@ test("Ollama preserves reported counts for an output limit, and invalid or absen
   }
 });
 
+test("Ollama relays only measured thinking levels and retains provider token counts", async (t) => {
+  const proxy = await harness(t, {
+    ollamaOverrides: {
+      reasoningEffort: "medium", reasoningEfforts: ["none", "low", "medium", "xhigh"],
+      ollamaThinkByEffort: { none: false, low: "low", medium: "medium", xhigh: "xhigh" },
+    },
+  });
+  for (const [requestReasoning, expectedEffort, expectedThink] of [
+    [undefined, "medium", "medium"],
+    [{ effort: "xhigh" }, "xhigh", "xhigh"],
+    [{ effort: "none" }, "none", false],
+  ]) {
+    proxy.fixtures.push({ headers: { "content-type": "application/x-ndjson" }, body: ndjson(
+      ollamaReply("", { message: { role: "assistant", content: "", thinking: "private-thought-canary" } }),
+      ollamaReply("Answer"),
+      ollamaTerminal(),
+    ) });
+    const result = await proxy.send({ model: OLLAMA_SLUG, reasoning: requestReasoning, stream: true });
+    assert.equal(result.status, 200);
+    const finalLine = result.body.toString().split("\n").filter((line) => line.startsWith("data: ")).at(-1);
+    const terminal = JSON.parse(finalLine.slice(6));
+    assert.equal(terminal.type, "response.completed");
+    assert.equal(terminal.response.reasoning.effort, expectedEffort);
+    assert.equal(terminal.response.usage.output_tokens, OLLAMA_SAMPLE.outputTokens);
+    assert.equal(terminal.response.usage.output_tokens_details, null);
+    assert.equal(proxy.upstreamRequests.at(-1).body.think, expectedThink);
+    assert.doesNotMatch(result.body.toString(), /private-thought-canary/u);
+  }
+
+  const rejected = await proxy.send({ model: OLLAMA_SLUG, reasoning: { effort: "high" }, stream: true });
+  assert.equal(rejected.status, 400);
+  assert.equal(JSON.parse(rejected.body).error.code, "OLLAMA_REQUEST_UNSUPPORTED");
+  assert.equal(proxy.upstreamRequests.length, 3);
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+});
+
 test("Ollama retains usage when combined text exceeds a single observer frame", async (t) => {
   const proxy = await harness(t);
   const delta = "a".repeat(600 * 1024);
@@ -305,14 +341,47 @@ test("Ollama failure bodies and unfinished streams cannot publish usage or provi
   });
   const error = await proxy.send({ model: OLLAMA_SLUG });
   assert.equal(error.status, 502);
+  assert.equal(JSON.parse(error.body).error.code, "UPSTREAM_RESPONSE_ERROR");
   assert.doesNotMatch(error.body.toString(), /canary/u);
   const stream = await proxy.send({ model: OLLAMA_SLUG, stream: true });
   assert.equal(stream.status, 200);
   assert.match(stream.body.toString(), /event: response\.failed/u);
+  assert.match(stream.body.toString(), /"code":"UPSTREAM_RESPONSE_ERROR"/u);
   assert.doesNotMatch(stream.body.toString(), /canary|response\.completed/u);
   const [provider] = (await proxy.health()).providers;
   assert.equal(provider.requests, 2);
   assert.equal(provider.unavailableRequests, 2);
+  assert.deepEqual((await proxy.performance()).providers, [{ providerId: "ollama", status: "unavailable" }]);
+});
+
+test("Ollama HTTP 200 errors and unrequested tool calls produce actionable redacted failures", async (t) => {
+  const proxy = await harness(t);
+  const headers = { "content-type": "application/x-ndjson" };
+  proxy.fixtures.push({ headers, body: ndjson({ error: "private-ollama-error-canary", status: 500 }) }, (response) => {
+    response.writeHead(200, headers);
+    response.write(ndjson(ollamaReply("Partial response")));
+    setTimeout(() => response.end(ndjson(ollamaReply("", {
+      message: { role: "assistant", content: "", tool_calls: [
+        { function: { name: "private-tool-canary", arguments: { value: "private-argument-canary" } } },
+      ] },
+    }), ollamaTerminal())), 20);
+  });
+
+  const initial = await proxy.send({ model: OLLAMA_SLUG, stream: true });
+  assert.equal(initial.status, 502);
+  assert.equal(JSON.parse(initial.body).error.code, "OLLAMA_GENERATION_FAILED");
+  assert.match(JSON.parse(initial.body).error.message, /local Ollama server/u);
+  assert.doesNotMatch(initial.body.toString(), /canary/u);
+
+  const stream = await proxy.send({ model: OLLAMA_SLUG, stream: true });
+  assert.equal(stream.status, 200);
+  const finalLine = stream.body.toString().split("\n").filter((line) => line.startsWith("data: ")).at(-1);
+  const failure = JSON.parse(finalLine.slice(6));
+  assert.equal(failure.type, "response.failed");
+  assert.equal(failure.response.error.code, "OLLAMA_TOOL_OUTPUT_UNSUPPORTED");
+  assert.match(failure.response.error.message, /tool-certified provider/u);
+  assert.doesNotMatch(stream.body.toString(), /canary|response\.completed|function_call/u);
+  assert.equal((await proxy.health()).providers[0].unavailableRequests, 2);
   assert.deepEqual((await proxy.performance()).providers, [{ providerId: "ollama", status: "unavailable" }]);
 });
 

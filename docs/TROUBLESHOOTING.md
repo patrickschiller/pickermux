@@ -192,6 +192,26 @@ duration and matching counts for the latest request. After a bridge restart,
 complete a new model request to obtain a fresh measurement.
 [Token usage and timing](MACOS_COMPANION.md#token-usage).
 
+## An Ollama request fails while generating
+
+Version 0.50.2 distinguishes two Ollama response errors, even when
+`/api/chat` started with HTTP 200.
+
+| Code | Meaning |
+| --- | --- |
+| `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
+| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. For GitHub or shell tasks, choose a native Codex model or a tool-certified route with access to the required tools. |
+
+If Codex is still using an older catalog, fully quit it with **Command-Q**,
+choose **Refresh picker** in PickerMux, then reopen Codex and start a short
+text chat with the Ollama model. Keep the server available while refreshing.
+
+A generic `UPSTREAM_RESPONSE_ERROR` can still indicate an unreadable or
+unsupported response. If you report a failure, share the fixed code, app
+and backend versions, and whether a new text chat reproduces it. Keep the
+raw provider log, requests, and responses private.
+[Ollama server logs](https://docs.ollama.com/troubleshooting).
+
 ## Companion buttons appear unresponsive
 
 Use the 0.9.2 companion or newer. Earlier builds could drop a manual status

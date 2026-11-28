@@ -14,6 +14,20 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.50.2] - 2026-11-28
+
+### Added
+
+- Let Codex select the reasoning options reported by each allowlisted Ollama
+  model. Named levels go to `/api/chat` as their Ollama values. For a model
+  with an on/off control, **High** means **Thinking on (Ollama)**. The route
+  continues to support text chat.
+
+### Changed
+
+- Report fixed diagnostic codes for Ollama generation failures and tool
+  output on a text-only route, including responses that begin with HTTP 200.
+
 ## [0.50.1] - 2026-11-28
 
 ### Fixed
@@ -1262,6 +1276,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.50.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.2
 [0.50.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.1
 [0.50.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.0
 [0.42.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.42.0

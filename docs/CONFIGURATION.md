@@ -170,6 +170,22 @@ server. If you enabled Ollama’s direct ChatGPT integration, turn off
 [Ollama CLI reference](https://docs.ollama.com/cli),
 [Ollama’s disconnect instructions](https://docs.ollama.com/integrations/chatgpt#disconnect-chatgpt).
 
+### Ollama reasoning settings
+
+PickerMux 0.50.2 reads each installed model’s supported thinking settings
+from Ollama’s `/api/show` when it builds or refreshes the picker. Choose an
+available setting in the Codex model picker. PickerMux forwards supported
+named levels such as `low`, `medium`, and `high` to Ollama by their exact
+names.
+
+For an on/off model, **High** is labelled **Thinking on (Ollama)** and turns
+thinking on. **None** turns thinking off when supported. PickerMux uses the
+model’s default when it can map it to a Codex setting. A model without usable
+thinking metadata retains the conservative **None** setting. After updating
+Ollama or its models, fully quit Codex, refresh the PickerMux picker, and
+reopen Codex to load the available settings.
+[Ollama thinking controls](https://docs.ollama.com/capabilities/thinking).
+
 Use [Local provider presets](#local-provider-presets) for menu setup. Use the
 example below for a custom or multi-provider configuration.
 
@@ -221,7 +237,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.50.1 checkout, run the
+2. From the PickerMux 0.50.2 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash
@@ -241,7 +257,10 @@ settings from the Ollama provider and its models.
 
 Text chats use Ollama’s native `/api/chat`, with streaming responses translated
 into Codex’s Responses events. Start a new chat for the first test. The adapter
-supports text prompts, text history, and generated text.
+supports text prompts, text history, and generated text. Use a native Codex
+model or a tool-certified route for GitHub and shell tasks.
+[Ollama response errors](TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
+
 The menu uses Ollama’s `prompt_eval_count` and `eval_count`. The output count
 can include tokens generated while the model is thinking. **Output speed**
 uses `eval_count` and `eval_duration`, which measures generation without model

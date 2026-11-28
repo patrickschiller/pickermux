@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { validateBridgeConfig } from "../src/bridge-config.mjs";
 import { discoverBridgeModels } from "../src/bridge-discovery.mjs";
+import { buildBridgeStartupRegistry } from "../src/bridge-startup.mjs";
+import { buildMixedCodexCatalog } from "../src/catalog.mjs";
 
 const upstreamId = "publisher/gemma3:4b";
 const model = {
@@ -127,12 +129,14 @@ test("discovers only exact allowlisted tags and verifies local completion and co
     upstreamId,
     providerId: "ollama",
     providerKind: "ollama-chat",
+    providerBaseUrl: provider.baseUrl,
     displayName: "Gemma",
     contextWindow: model.contextWindow,
     source: "ollama-chat",
     type: "llm",
     reasoningEffort: "none",
     reasoningEfforts: ["none"],
+    ollamaThinkByEffort: { none: false },
     capabilities: {},
   }]);
   assert.equal(discovery.providers[0].source, "ollama-chat");
@@ -168,5 +172,143 @@ test("refuses outdated Ollama, wrong-case, duplicated, cloud and embedding route
       });
       assert.equal(updates.length, requestCount);
     });
+  }
+});
+
+async function discoverThinking(show) {
+  const { fetchImpl } = fetchFixture({ version: { version: "0.40.18" }, show });
+  return (await discoverBridgeModels({
+    config: configFor(), fetchImpl, credentialResolver: noCredential,
+  })).models[0];
+}
+
+function thinkingCatalog(discovered) {
+  return buildMixedCodexCatalog({
+    bundledCatalog: { models: [{
+      slug: "gpt-5.4-mini",
+      display_name: "Native model",
+      context_window: 128_000,
+      max_context_window: 128_000,
+    }] },
+    discoveredModels: [discovered],
+    certifiedModelSlugs: [model.slug],
+    efficientFidelityModelSlugs: [model.slug],
+  });
+}
+
+async function offlineThinkingRegistry(mixedCatalog, config = configFor()) {
+  return buildBridgeStartupRegistry({ config, mixedCatalog }, {
+    discoverImpl: () => assert.fail("startup must not contact Ollama"),
+    resolveCapabilitiesImpl: () => assert.fail("startup must not consult Ollama tool receipts"),
+  });
+}
+
+test("publishes exact Ollama named controls and restores them offline on startup", async () => {
+  const discovered = await discoverThinking({
+    ...details,
+    thinking: { values: [false, "low", "medium", "xhigh"], default: "medium" },
+  });
+  const expected = { none: false, low: "low", medium: "medium", xhigh: "xhigh" };
+  assert.equal(discovered.reasoningEffort, "medium");
+  assert.deepEqual(discovered.ollamaThinkByEffort, expected);
+  assert.deepEqual(discovered.capabilities, {});
+  const catalog = thinkingCatalog(discovered);
+  const entry = catalog.models[1];
+  assert.equal(entry.default_reasoning_level, "medium");
+  assert.deepEqual(entry.supported_reasoning_levels.map(({ effort }) => effort), Object.keys(expected));
+  assert.equal(entry.supports_reasoning_effort_updates, false);
+  assert.equal(entry.tool_mode, null);
+  assert.equal(entry.shell_type, "disabled");
+  assert.equal(entry.supports_search_tool, false);
+  assert.deepEqual(entry.input_modalities, ["text"]);
+  assert.equal(JSON.stringify(catalog).includes(provider.baseUrl), false);
+
+  const registry = await offlineThinkingRegistry(JSON.parse(JSON.stringify(catalog)));
+  const route = registry.resolve(model.slug);
+  assert.equal(route.reasoningEffort, "medium");
+  assert.deepEqual(route.reasoningEfforts, Object.keys(expected));
+  assert.deepEqual(route.ollamaThinkByEffort, expected);
+  assert.equal(Object.isFrozen(route.ollamaThinkByEffort), true);
+  assert.equal(route.toolsEnabled, false);
+  assert.equal(route.clientToolSearchEnabled, false);
+  assert.equal(route.reasoningEffortMap, undefined);
+});
+
+test("publishes the measured Ollama boolean toggle without inventing named levels", async () => {
+  const discovered = await discoverThinking({
+    ...details,
+    thinking: { values: [false, true], default: true },
+  });
+  const expected = { none: false, high: true };
+  assert.deepEqual(discovered.ollamaThinkByEffort, expected);
+  assert.equal(discovered.reasoningEffort, "high");
+  const catalog = thinkingCatalog(discovered);
+  assert.deepEqual(catalog.models[1].supported_reasoning_levels, [
+    { effort: "none", description: "No reasoning" },
+    { effort: "high", description: "Thinking on (Ollama)" },
+  ]);
+  const route = (await offlineThinkingRegistry(catalog)).resolve(model.slug);
+  assert.deepEqual(route.ollamaThinkByEffort, expected);
+  assert.equal(route.reasoningEffort, "high");
+});
+
+test("does not claim that Ollama named reasoning can be disabled when false was not advertised", async () => {
+  const discovered = await discoverThinking({
+    ...details,
+    thinking: { values: ["low", "medium", "high"], default: "medium" },
+  });
+  const catalog = thinkingCatalog(discovered);
+  const route = (await offlineThinkingRegistry(catalog)).resolve(model.slug);
+  assert.deepEqual(route.reasoningEfforts, ["low", "medium", "high"]);
+  assert.deepEqual(route.ollamaThinkByEffort, { low: "low", medium: "medium", high: "high" });
+  assert.equal(route.reasoningEffort, "medium");
+});
+
+test("keeps legacy or unrecognized Ollama thinking metadata conservative", async () => {
+  for (const show of [
+    details,
+    { ...details, capabilities: ["completion"], thinking: { values: [false, true], default: true } },
+    { ...details, thinking: { values: [false, true], default: "high" } },
+    { ...details, thinking: { values: [false, "low", "low"], default: "low" } },
+    { ...details, thinking: { values: [false, 1], default: false } },
+    { ...details, thinking: { values: [false, "ultra", "model-specific"], default: "ultra" } },
+  ]) {
+    const discovered = await discoverThinking(show);
+    assert.deepEqual(discovered.reasoningEfforts, ["none"]);
+    assert.deepEqual(discovered.ollamaThinkByEffort, { none: false });
+    const catalog = thinkingCatalog(discovered);
+    assert.equal(catalog.models[1].default_reasoning_level, "none");
+    const route = (await offlineThinkingRegistry(catalog)).resolve(model.slug);
+    assert.deepEqual(route.ollamaThinkByEffort, { none: false });
+  }
+});
+
+test("does not restore Ollama thinking when catalog fields or the configured route changed", async () => {
+  const discovered = await discoverThinking({
+    ...details,
+    thinking: { values: [false, "low", "medium", "xhigh"], default: "medium" },
+  });
+  const original = thinkingCatalog(discovered);
+  for (const edit of [
+    (entry) => { entry.comp_hash = "model-bridge-p6-0000000000000000"; },
+    (entry) => { entry.default_reasoning_level = "low"; },
+    (entry) => { entry.supported_reasoning_levels[1].description = "thinking"; },
+    (entry) => { entry.supported_reasoning_levels.push(entry.supported_reasoning_levels[1]); },
+    (entry) => { entry.supported_reasoning_levels.reverse(); },
+    (entry) => { entry.context_window = 8_192; },
+  ]) {
+    const edited = JSON.parse(JSON.stringify(original));
+    edit(edited.models[1]);
+    const route = (await offlineThinkingRegistry(edited)).resolve(model.slug);
+    assert.deepEqual(route.ollamaThinkByEffort, { none: false });
+  }
+  for (const config of [
+    configFor({ baseUrl: "http://127.0.0.1:21434" }),
+    configFor({ models: [{ ...model, id: "different:4b" }] }),
+    configFor({ models: [{ ...model, contextWindow: 8_192 }] }),
+  ]) {
+    const route = (await offlineThinkingRegistry(original, config)).resolve(model.slug);
+    assert.deepEqual(route.ollamaThinkByEffort, { none: false });
+    assert.equal(route.toolsEnabled, false);
   }
 });
