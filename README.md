@@ -40,12 +40,9 @@ or LM Studio.
 - Codex Desktop, opened once while signed in to load its native model picker.
 - Node.js 22.15.0+ in `/opt/homebrew/bin`, `/usr/local/bin`, or `/usr/bin`.
   [Install Node.js](https://nodejs.org/en/download) separately.
-- A compatible Responses provider with an available model. For LM Studio,
-  start its server and load at least one LLM.
-
-General Chat Completions compatibility is insufficient. Custom Responses
-providers and the experimental MLX adapter are described in
-[configuration](docs/CONFIGURATION.md#supported-provider-kinds).
+- A [supported provider](docs/CONFIGURATION.md#supported-provider-kinds) with
+  an available model. For LM Studio, start its server and load at least one
+  LLM. For Ollama, open the desktop app with a local model installed.
 
 ## Install
 
@@ -139,6 +136,18 @@ upgrades. **Config → Token usage → Reset accumulated counts…** clears tota
 and retains the last request. Missing counts remain unavailable; **Output
 speed** appears only with a matching measurement. Provider ID `kolibri` is
 hidden from the app's usage rows. [Token details](docs/MACOS_COMPANION.md#token-usage).
+
+## Use Ollama Desktop
+
+PickerMux sends local Ollama requests through Ollama’s native `/api/chat`
+endpoint. It uses Ollama’s reported input and output counts for **Token
+usage** and shows **Output speed** in tokens per second when Ollama supplies
+generation timing. The Ollama adapter supports text chat.
+
+Use a backend that includes the Ollama adapter. Keep Ollama Desktop running,
+choose the local model tags to include, and activate them through the
+PickerMux CLI. See
+[Ollama setup and switching from LM Studio](docs/CONFIGURATION.md#ollama-desktop).
 
 ## Optional providers and voice
 

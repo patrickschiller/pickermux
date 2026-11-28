@@ -74,8 +74,9 @@ manifest alone does not mean that Codex was updated.
 Setup needs Codex fully closed, its account model cache matching the installed
 client, and loaded external models at the configured provider. The default
 provider is LM Studio. If the app reports a provider unavailable, start its
-server; if it reports no loaded models, load a model before retrying. Installing
-Ollama alone does not satisfy the LM Studio default configuration.
+server. If it reports no loaded models, load a model before retrying. To use
+Ollama Desktop, install its local models and activate the
+[custom Ollama configuration](CONFIGURATION.md#ollama-desktop) through the CLI.
 
 From 0.9.3, setup reports separate fixed messages for a refused connection,
 timeout, denied access during discovery, HTTP 401/403 authentication, and malformed or
@@ -144,6 +145,27 @@ provider settings when the extra `service_tier` line is the sole ownership
 conflict. If the block has other changes, the line is ambiguous, or status
 still reports a conflict, preserve the configuration and review the reported
 issue instead of moving further settings or bypassing the ownership check.
+
+## Ollama models or output speed are missing
+
+Keep Ollama Desktop running and check that your installed tag, including its
+suffix, matches the configured model `id` in `ollama list`. Confirm that
+`/api/version` at `http://127.0.0.1:11434` reports Ollama 0.18.1 or newer.
+The configured port must match Ollama’s. PickerMux requires an exact local
+text model tag and a context size within the model’s reported limit.
+
+If the adapter discovers the model but it is missing from Codex, fully quit
+Codex, apply the reviewed configuration or refresh the picker, then reopen
+Codex. If you used Ollama’s direct ChatGPT integration, turn off that
+integration in Ollama’s **Apps** while leaving Ollama Desktop running.
+[Ollama configuration and activation](CONFIGURATION.md#ollama-desktop).
+
+Open a new text chat in Codex, select the Ollama model, and send a short
+prompt. Wait for the response and the next PickerMux status poll.
+The menu’s **Output speed** needs Ollama to provide a valid generation
+duration and matching counts for the latest request. After a bridge restart,
+complete a new model request to obtain a fresh measurement.
+[Token usage and timing](MACOS_COMPANION.md#token-usage).
 
 ## Companion buttons appear unresponsive
 

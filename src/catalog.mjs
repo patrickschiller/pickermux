@@ -388,17 +388,18 @@ function catalogEntry(
   const entry = cloneJson(donor);
   const mlx = model.providerKind === "mlx-chat-completions" ||
     model.source === "mlx-chat-completions";
+  const ollama = model.providerKind === "ollama-chat" || model.source === "ollama-chat";
   if (
-    mlx || model.providerKind === "lmstudio-responses" ||
+    mlx || ollama || model.providerKind === "lmstudio-responses" ||
     LM_STUDIO_MODEL_SOURCES.has(model.source)
   ) {
     // Codex omits native configuration_update history for these adapters
     // and sends the selected effort as an ordinary request parameter.
     entry.supports_reasoning_effort_updates = false;
   }
-  if (mlx) {
+  if (mlx || ollama) {
     // A receipt cannot expand an unreviewed or legacy server protocol.
-    if (!supportsMlxTools(model.capabilities)) {
+    if (ollama || !supportsMlxTools(model.capabilities)) {
       certifiedForTools = false;
       certifiedForEfficientFidelity = false;
     }
@@ -408,7 +409,7 @@ function catalogEntry(
     model.reasoningOmitEfforts = [];
   }
   const compactTextOnlyPrompt =
-    !certifiedForTools && (mlx || LM_STUDIO_MODEL_SOURCES.has(model.source));
+    !certifiedForTools && (mlx || ollama || LM_STUDIO_MODEL_SOURCES.has(model.source));
   const efficientFidelity =
     certifiedForTools &&
     certifiedForEfficientFidelity &&

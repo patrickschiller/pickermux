@@ -30,6 +30,7 @@ export function assertCatalogSelection(catalog, model, reasoningEffort) {
  */
 export async function reconcileSelectedCatalogModel({
   config,
+  currentConfig = config,
   currentCatalog,
   nextCatalog,
   configPath,
@@ -59,7 +60,7 @@ export async function reconcileSelectedCatalogModel({
   } catch (selectionError) {
     // Validate the old catalog classification before changing a native or
     // external selection. Unclaimed namespaced entries still fail closed.
-    splitMixedCatalog(currentCatalog, config);
+    splitMixedCatalog(currentCatalog, currentConfig);
 
     assertCatalogSelection(
       nextCatalog,

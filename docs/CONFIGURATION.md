@@ -48,16 +48,15 @@ incomplete-certification recovery state.
 
 ## Supported provider kinds
 
-PickerMux connects Codex Desktop to local or remote external models through
-the Responses API. LM Studio is the default provider, and the core also
-supports explicitly configured compatible Responses providers.
-An experimental dedicated adapter also supports the managed HF MLX
-server described below.
+Codex Desktop connects to PickerMux through the Responses API. The default
+provider is LM Studio. Dedicated adapters support Ollama’s native chat API and
+the experimental managed HF MLX server.
 
 | Kind | Discovery | Required model information |
 | --- | --- | --- |
 | `lmstudio-responses` | Automatic loaded-model metadata or an explicit allowlist. | Loaded LM Studio instances supply metadata; configured entries may provide overrides. |
 | `openai-responses` | Explicit allowlist verified against `<baseUrl>/models`. | Each model must specify `type: "llm"` and a positive `contextWindow`. |
+| `ollama-chat` | Exact local model tags verified through `/api/tags` and `/api/show`. | `type: "llm"` and a bounded `contextWindow` within the installed model’s reported limit. |
 | `mlx-chat-completions` | One explicit managed alias verified against `/models`. | `type: "llm"`, matching enforced `contextWindow`, reasoning `none`, and managed `mlxProfileDigest` (legacy Kolibri alias excepted). |
 
 A generic provider's model list must have the OpenAI-compatible
@@ -70,12 +69,11 @@ native Codex credentials are never reused for an external endpoint. Tool
 access requires the model-bound live certification matrix to pass.
 Reviewed Kolibri tool protocols require the same complete model-bound certification as other tool-capable providers.
 
-Automatic loaded-model discovery and PickerMux's local context-compaction
+Automatic loaded-model discovery and PickerMux’s local context-compaction
 adapter are specific to LM Studio. Reviewed MLX tools can also certify
-Efficient Fidelity. Other providers use
-their explicit configuration and supported Responses behavior. Configure
-private-network access explicitly when the endpoint is local or on a trusted
-private network; the bridge itself always remains loopback-only.
+Efficient Fidelity. Configure private-network access explicitly when the
+endpoint is local or on a trusted private network. The bridge itself always
+remains loopback-only.
 
 The companion's first installation uses the bundled LM Studio default. An
 existing exact native-only installation can adopt that same fixed default only
@@ -84,20 +82,19 @@ custom provider configuration through the CLI first; later companion actions
 reuse that installed configuration and the GUI never replaces it with the
 bundled default.
 
-For a first release installation with a custom configuration, pass the path to
-the shell that executes the installer:
+For a first installation from a compatible app bundle, pass the path to its
+bundled CLI.
 
 ```bash
-/usr/bin/curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL https://github.com/patrickschiller/pickermux/releases/latest/download/install.sh | PICKERMUX_CONFIG_PATH=/absolute/path/to/pickermux.config.json /bin/sh
+node /Applications/PickerMux.app/Contents/Resources/Backend/bin/pickermux.mjs setup --config /absolute/path/to/pickermux.config.json
 ```
 
-The assignment belongs on the `/bin/sh` side of the pipeline. `setup` validates
-the custom file and requires its external provider to expose at least one LLM
-before creating the managed distribution. The activated contents are copied to
-PickerMux's private service configuration; later upgrades reuse that copy and
-do not replace it with a new release default.
+The `setup` command validates the custom file and requires its external
+provider to expose at least one LLM before creating the managed distribution.
+It copies the activated contents to PickerMux's private service configuration.
+Later upgrades reuse that copy.
 
-`setup` and `install` automatically run live tool certification for discovered
+`setup` and `install` automatically run live tool certification for eligible
 external models with missing, stale, or pending base receipts. This uses the
 activated provider configuration, including any explicitly configured remote
 provider. Valid Direct or Efficient Fidelity receipts are reused. Keep Codex
@@ -108,8 +105,92 @@ An incomplete certification exits with status 1 while retaining the activated
 installation and the existing certification recovery boundary. Ordinary
 `refresh` does not submit certification prompts.
 
-Legacy MLX servers and generic HF profiles without a reviewed tool protocol
-remain text-only and are excluded from tool certification.
+Ollama, legacy MLX servers, and generic HF profiles without a reviewed tool
+protocol are text-only and excluded from tool certification.
+
+## Ollama Desktop
+
+Use Ollama 0.18.1 or newer with an installed local text model. Keep Ollama
+Desktop open and run `ollama list` to find your exact model tags. The default
+API address is `http://127.0.0.1:11434`. A custom port on that IPv4 loopback
+address is also supported. [Ollama for macOS](https://docs.ollama.com/macos).
+
+Save the following as a custom PickerMux configuration, substituting your
+local tag, picker slug, and display name. If you already use PickerMux,
+retain the `bridge` object from your current configuration and keep any
+providers you still use. The bridge’s native fallback model and reasoning
+level must be available to your Codex account.
+
+```json
+{
+  "schemaVersion": 2,
+  "bridge": {
+    "host": "127.0.0.1",
+    "port": 4210,
+    "providerId": "model_bridge",
+    "defaultModel": "gpt-5.6-sol",
+    "reasoningEffort": "ultra"
+  },
+  "providers": [
+    {
+      "id": "ollama",
+      "kind": "ollama-chat",
+      "baseUrl": "http://127.0.0.1:11434",
+      "allowPrivateNetwork": true,
+      "models": [
+        {
+          "id": "gemma3:4b",
+          "slug": "ollama/gemma3:4b",
+          "displayName": "Gemma 3 4B – Ollama",
+          "type": "llm",
+          "contextWindow": 4096
+        }
+      ]
+    }
+  ]
+}
+```
+
+The `id` is the exact installed tag, including the part after the colon.
+PickerMux verifies the model supports text completion and checks
+`contextWindow` against the model’s declared limit. Choose between 1,024
+and 262,144 tokens within that limit. PickerMux sends the configured value as
+Ollama’s `num_ctx`. PickerMux adds Ollama’s `:local` selector internally and
+accepts only local models through this adapter. Omit credentials and reasoning
+settings from the Ollama provider and its models.
+
+1. If you enabled Ollama’s direct ChatGPT integration, turn **ChatGPT
+   (Desktop)** off under **Apps** in Ollama. Leave Ollama Desktop running.
+   [Ollama’s disconnect instructions](https://docs.ollama.com/integrations/chatgpt#disconnect-chatgpt).
+2. Open Codex while signed in and wait for its model picker to load. Fully
+   quit Codex with **Command-Q**.
+3. From the PickerMux 0.42.0 development checkout, run the
+   following commands with the absolute path to your JSON file.
+
+   ```bash
+   node bin/pickermux.mjs discover --config /absolute/path/to/ollama.config.json
+   node bin/pickermux.mjs setup --config /absolute/path/to/ollama.config.json
+   ```
+
+   Check that discovery lists the configured tag before running setup.
+   For an existing installation, setup needs a newer backend version or
+   the exact contents of the already installed version. With an Ollama-enabled
+   PickerMux already installed and active, use `pickermux refresh --config
+   /absolute/path/to/ollama.config.json` to apply changes. An Ollama-enabled
+   app also bundles the
+   [CLI for custom setup](TECHNICAL_GUIDE.md#providers-and-requirements).
+4. Reopen Codex and select the Ollama model. After a completed text response,
+   open PickerMux’s menu to see the provider’s counts and **Output speed**.
+
+Text chats use Ollama’s native `/api/chat`, with streaming responses translated
+into Codex’s Responses events. Start a new chat for the first test. The adapter
+supports text prompts, text history, and generated text.
+The menu uses Ollama’s `prompt_eval_count` and `eval_count`. The output count
+can include tokens generated while the model is thinking. **Output speed**
+uses `eval_count` and `eval_duration`, which measures generation without model
+loading, prompt processing, or network transfer. A bridge restart clears the
+timing measurement. Counts are retained in the local usage ledger.
+[Ollama chat response fields](https://docs.ollama.com/api/chat).
 
 ## Kolibri MLX provider
 
@@ -705,8 +786,8 @@ for its protocol and distribution limits.
 
 ### Provider configuration changes
 
-If the provider identity and managed bridge contract remain compatible, apply
-the edited source file explicitly:
+When the installed bridge settings remain compatible, apply the edited
+provider configuration explicitly.
 
 ```bash
 pickermux refresh --config /absolute/path/to/pickermux.config.json

@@ -300,6 +300,17 @@ export function createTokenUsageObserver({
     }
   };
   return Object.freeze({
+    // A reviewed adapter can supply its validated terminal counts without
+    // buffering or reparsing the projected response's complete output text.
+    projectedResponse(status, usage) {
+      if (finished || invalid) return;
+      if (mode !== undefined) {
+        discard();
+        return;
+      }
+      mode = "projected";
+      candidate = projectUsage({ status, usage });
+    },
     // Only a reviewed provider adapter supplies actual model time; observing
     // transport intervals would mislabel buffered/network delivery as decoding.
     generationDuration(value) {

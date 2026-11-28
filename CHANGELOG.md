@@ -14,6 +14,17 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-11-28
+
+Development build for local setup.
+
+### Added
+
+- Route allowlisted local Ollama Desktop models through Ollama’s native
+  `/api/chat` endpoint for text chat. Retain provider-reported input and
+  output token totals and show output tokens per second from Ollama’s
+  reported generation duration.
+
 ## [0.41.2] - 2026-11-25
 
 ### Fixed
@@ -1225,6 +1236,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.42.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.42.0
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1
 [0.41.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.0

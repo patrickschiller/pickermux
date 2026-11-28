@@ -70,14 +70,17 @@ function send({ port, path, body, headers = {}, onData }) {
   });
 }
 
-async function harness(t, { limits, gate = async () => {}, onTokenUsage, tokenUsageStore } = {}) {
+async function harness(t, {
+  limits, gate = async () => {}, onTokenUsage, tokenUsageStore, ollamaOverrides,
+} = {}) {
   const fixtures = [];
   const upstreamRequests = [];
+  const credentialRequests = [];
   const upstream = http.createServer((request, response) => {
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
     request.once("end", () => {
-      upstreamRequests.push({ body: JSON.parse(Buffer.concat(chunks)), headers: request.headers });
+      upstreamRequests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks)), headers: request.headers });
       const fixture = fixtures.shift();
       if (typeof fixture === "function") return fixture(response);
       response.writeHead(fixture?.status ?? 200, fixture?.headers ?? { "content-type": "application/json" });
@@ -93,16 +96,28 @@ async function harness(t, { limits, gate = async () => {}, onTokenUsage, tokenUs
     allowPrivateNetwork: true, toolsEnabled: false, model: { contextWindow: 32_768 },
     compactionModelHash: "offline-model-hash-0123456789",
   };
+  const ollamaRoute = {
+    kind: "external", providerId: "ollama", providerKind: "ollama-chat",
+    slug: "ollama/gemma3:4b", upstreamModel: "gemma3:4b", baseUrl: new URL(baseUrl).origin,
+    allowPrivateNetwork: true, toolsEnabled: false, model: { contextWindow: 8192 }, ...ollamaOverrides,
+  };
   const registry = {
     listModels: () => [],
     resolve(model) {
       if (model === "native-example") return { kind: "native-openai", slug: model };
       if (model === "lmstudio/example-model") return route;
+      if (model === ollamaRoute.slug) return ollamaRoute;
       if (model === "remote/example-model") return { ...route, slug: model, providerId: "remote", providerKind: "openai-responses", toolsEnabled: true };
       throw Object.assign(new Error("unknown"), { code: "UNKNOWN_MODEL", statusCode: 400 });
     },
   };
-  const options = { registry, nativeBaseUrl: baseUrl, nativeSearchModel: "native-example", credentialResolver: async () => "provider-secret-canary", externalRequestGate: gate, limits };
+  const options = {
+    registry, nativeBaseUrl: baseUrl, nativeSearchModel: "native-example", externalRequestGate: gate, limits,
+    credentialResolver: async (requestRoute) => {
+      credentialRequests.push(requestRoute.providerId);
+      return "provider-secret-canary";
+    },
+  };
   let server;
   let base;
   if (onTokenUsage) {
@@ -117,13 +132,170 @@ async function harness(t, { limits, gate = async () => {}, onTokenUsage, tokenUs
   t.after(() => close(server));
   const port = server.address().port;
   return {
-    fixtures, upstreamRequests,
+    fixtures, upstreamRequests, credentialRequests,
     close: () => close(server),
     send: (body = {}, options = {}) => send({ port, path: `${base}/v1/responses`, body: { model: "lmstudio/example-model", input: "Hello", ...body }, ...options }),
     health: async () => JSON.parse((await send({ port, path: `${base}/health` })).body).tokenUsage,
+    performance: async () => JSON.parse((await send({ port, path: `${base}/health` })).body).tokenPerformance,
+    compact: (body) => send({ port, path: `${base}/v1/responses/compact`, body }),
     search: (body) => send({ port, path: `${base}/v1/alpha/search`, body }),
   };
 }
+
+const OLLAMA_SLUG = "ollama/gemma3:4b";
+const OLLAMA_SAMPLE = { inputTokens: 15, outputTokens: 8, totalTokens: 23 };
+
+function ollamaReply(content, completion = {}) {
+  return {
+    model: "gemma3:4b:local", created_at: "2026-01-01T10:00:00.000Z",
+    message: { role: "assistant", content }, done: false, ...completion,
+  };
+}
+
+function ollamaTerminal(content = "", overrides = {}) {
+  return ollamaReply(content, {
+    done: true, done_reason: "stop", prompt_eval_count: 15, eval_count: 8,
+    eval_duration: 200_000_000, load_duration: 800_000_000, prompt_eval_duration: 200_000_000,
+    total_duration: 1_200_000_000, ...overrides,
+  });
+}
+
+function ndjson(...values) {
+  return values.map((value) => JSON.stringify(value) + "\n").join("");
+}
+
+test("native Ollama streaming replays only text and records the provider's decode duration", async (t) => {
+  const proxy = await harness(t);
+  proxy.fixtures.push({
+    headers: { "content-type": "application/x-ndjson", "x-provider-detail": "private-header-canary" },
+    body: ndjson(ollamaReply("Guten "), ollamaReply("Tag"), ollamaTerminal()),
+  });
+  const result = await proxy.send({
+    model: OLLAMA_SLUG, stream: true, max_output_tokens: 128,
+    include: ["reasoning.encrypted_content", "output.encrypted_content"],
+    reasoning: { effort: "none", summary: "auto" }, store: false,
+    input: [
+      { type: "message", role: "developer", content: [{ type: "input_text", text: "Answer briefly." }],
+        internal_chat_message_metadata_passthrough: { content_item_kinds: ["conversation"], turn_id: "private-turn-canary" } },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Grüß mich." }] },
+    ],
+    tools: [{ type: "function", name: "private-tool-canary" }], tool_choice: "auto",
+    metadata: { private: "private-metadata-canary" }, client_metadata: { id: "private-client-canary" },
+    prompt_cache_key: "private-cache-canary",
+  }, { headers: {
+    authorization: "Bearer native-secret-canary", cookie: "native-cookie-canary",
+    "chatgpt-account-id": "native-account-canary", "x-oai-attestation": "native-attestation-canary",
+    "x-codex-session": "native-session-canary", accept: "private-accept-canary",
+  } });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers["content-type"], "text/event-stream");
+  assert.equal(result.headers["x-provider-detail"], undefined);
+  const events = result.body.toString().split("\n").filter((line) => line.startsWith("data: "))
+    .map((line) => JSON.parse(line.slice(6)));
+  assert.deepEqual(events.filter(({ type }) => type === "response.output_text.delta").map(({ delta }) => delta), ["Guten ", "Tag"]);
+  const terminal = events.at(-1);
+  assert.equal(terminal.type, "response.completed");
+  assert.equal(terminal.response.model, OLLAMA_SLUG);
+  assert.equal(terminal.response.output[0].content[0].text, "Guten Tag");
+  assert.equal(terminal.response.usage.output_tokens, 8);
+  assert.doesNotMatch(result.body.toString(), /eval_duration|prompt_eval_count|private-/u);
+  assert.equal(proxy.upstreamRequests.length, 1);
+  const [request] = proxy.upstreamRequests;
+  assert.equal(request.path, "/api/chat");
+  assert.deepEqual(request.body, {
+    model: "gemma3:4b:local",
+    messages: [{ role: "system", content: "Answer briefly." }, { role: "user", content: "Grüß mich." }],
+    stream: true, think: false, truncate: false, shift: false,
+    options: { num_ctx: 8192, num_predict: 128 },
+  });
+  assert.equal(request.headers.accept, "application/x-ndjson");
+  assert.doesNotMatch(JSON.stringify(request.headers), /canary|authorization|cookie|attestation|chatgpt-account-id|x-codex/u);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.deepEqual((await proxy.health()).providers, [{
+    providerId: "ollama", requests: 1, unavailableRequests: 0,
+    last: { status: "available", ...OLLAMA_SAMPLE }, totals: OLLAMA_SAMPLE,
+  }]);
+  assert.deepEqual((await proxy.performance()).providers, [{
+    providerId: "ollama", status: "available", ...OLLAMA_SAMPLE, generationDurationMs: 200,
+  }]);
+});
+
+test("Ollama preserves reported counts for an output limit, and invalid or absent timing clears speed", async (t) => {
+  const proxy = await harness(t);
+  proxy.fixtures.push({ body: JSON.stringify(ollamaTerminal("A partial answer", { done_reason: "length" })) });
+  const result = await proxy.send({ model: OLLAMA_SLUG });
+  assert.equal(result.status, 200);
+  assert.deepEqual(JSON.parse(result.body).incomplete_details, { reason: "max_output_tokens" });
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+
+  for (const timing of [0, undefined]) {
+    proxy.fixtures.push({ body: JSON.stringify(ollamaTerminal("Answer", { eval_duration: timing })) });
+    assert.equal((await proxy.send({ model: OLLAMA_SLUG })).status, 200);
+    assert.deepEqual((await proxy.health()).providers[0].last, { status: "available", ...OLLAMA_SAMPLE });
+    assert.deepEqual((await proxy.performance()).providers, [{ providerId: "ollama", status: "unavailable" }]);
+  }
+});
+
+test("Ollama retains usage when combined text exceeds a single observer frame", async (t) => {
+  const proxy = await harness(t);
+  const delta = "a".repeat(600 * 1024);
+  proxy.fixtures.push({
+    headers: { "content-type": "application/x-ndjson" },
+    body: ndjson(ollamaReply(delta), ollamaReply(delta), ollamaTerminal()),
+  });
+  const result = await proxy.send({ model: OLLAMA_SLUG, stream: true });
+  assert.equal(result.status, 200);
+  assert.match(result.body.toString(), /event: response\.completed/u);
+  assert.deepEqual((await proxy.health()).providers[0].totals, OLLAMA_SAMPLE);
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+});
+
+test("Ollama rejects non-text and non-local routes without contacting the upstream", async (t) => {
+  const proxy = await harness(t);
+  for (const body of [
+    { input: [{ type: "message", role: "user", content: [{ type: "input_image", image_url: "private-attachment-canary" }] }] },
+    { input: [{ type: "function_call_output", call_id: "private-call-canary", output: "private-result-canary" }] },
+    { model: "ollama/gemma3" }, { tool_choice: "required" }, { previous_response_id: "private-id-canary" },
+  ]) {
+    const result = await proxy.send({ model: OLLAMA_SLUG, ...body });
+    assert.equal(result.status, 400);
+    assert.doesNotMatch(result.body.toString(), /canary/u);
+  }
+  assert.equal((await proxy.compact({ model: OLLAMA_SLUG, input: "Hello" })).status, 400);
+  assert.equal((await proxy.send({ model: OLLAMA_SLUG }, { headers: { [CERTIFICATION_HEADER]: INSTANCE } })).status, 400);
+  assert.deepEqual(proxy.upstreamRequests, []);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.deepEqual((await proxy.health()).providers, []);
+
+  const invalid = await harness(t, { ollamaOverrides: { baseUrl: "https://example.invalid" } });
+  const result = await invalid.send({ model: OLLAMA_SLUG });
+  assert.equal(result.status, 400);
+  assert.equal(JSON.parse(result.body).error.code, "OLLAMA_REQUEST_UNSUPPORTED");
+  assert.deepEqual(invalid.upstreamRequests, []);
+  assert.deepEqual(invalid.credentialRequests, []);
+});
+
+test("Ollama failure bodies and unfinished streams cannot publish usage or provider errors", async (t) => {
+  const proxy = await harness(t);
+  proxy.fixtures.push({
+    status: 400, body: JSON.stringify({ error: "private-error-canary" }),
+  }, (response) => {
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    response.write(ndjson(ollamaReply("Answer")));
+    setTimeout(() => response.end(ndjson(ollamaTerminal(), { error: "private-tail-canary" })), 20);
+  });
+  const error = await proxy.send({ model: OLLAMA_SLUG });
+  assert.equal(error.status, 502);
+  assert.doesNotMatch(error.body.toString(), /canary/u);
+  const stream = await proxy.send({ model: OLLAMA_SLUG, stream: true });
+  assert.equal(stream.status, 200);
+  assert.match(stream.body.toString(), /event: response\.failed/u);
+  assert.doesNotMatch(stream.body.toString(), /canary|response\.completed/u);
+  const [provider] = (await proxy.health()).providers;
+  assert.equal(provider.requests, 2);
+  assert.equal(provider.unavailableRequests, 2);
+  assert.deepEqual((await proxy.performance()).providers, [{ providerId: "ollama", status: "unavailable" }]);
+});
 
 test("installed usage survives real server replacement and explicit reset retains last", async (t) => {
   const temporary = await mkdtemp(path.join(os.tmpdir(), "pickermux-usage-pipeline-"));

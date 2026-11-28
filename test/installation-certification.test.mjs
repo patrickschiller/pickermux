@@ -273,3 +273,36 @@ test("reviewed MLX protocols are eligible for the complete installation certific
   await certify({ ...input, onlyUncertified: false }, dependencies);
   assert.deepEqual(transactions[0].targetModelIds, [model.id]);
 });
+
+test("Ollama-only installation skips tool probes and mixed installation scopes them to other providers", async (t) => {
+  const { input, dependencies, models, transactions } = await fixture(t);
+  const ollama = { id: "ollama", kind: "ollama-chat" };
+  const local = {
+    id: "ollama/gemma3:4b",
+    upstreamId: "gemma3:4b",
+    providerId: "ollama",
+    type: "llm",
+    contextWindow: 4_096,
+  };
+  const ollamaInput = {
+    ...input, config: { ...input.config, providers: [ollama] },
+  };
+  const ollamaDependencies = {
+    ...dependencies,
+    discoverImpl: async () => ({ models: [local] }),
+    listPendingImpl: async () => [],
+  };
+  const skipped = await certify(ollamaInput, ollamaDependencies);
+  assert.equal(skipped.textOnly, 1);
+  assert.deepEqual(skipped.certified, []);
+  await assert.rejects(
+    certify({ ...ollamaInput, all: false, onlyUncertified: false, model: local.id }, ollamaDependencies),
+    /Ollama models support text-only requests/u,
+  );
+  assert.equal(transactions.length, 0);
+
+  await certify({
+    ...input, config: { ...input.config, providers: [...input.config.providers, ollama] },
+  }, { ...dependencies, discoverImpl: async () => ({ models: [...models, local] }) });
+  assert.deepEqual(transactions[0].targetModelIds, models.slice(2).map((entry) => entry.id));
+});

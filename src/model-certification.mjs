@@ -392,7 +392,8 @@ function evaluateStoredModelCertification(store, input) {
   const normalizedStore = validateCertificationStore(store);
   const subject = createCertificationSubject(input);
   const expectedFingerprint = computeCertificationFingerprint(subject);
-  const receipt = (subject.providerKind !== "mlx-chat-completions" || supportsMlxTools(subject.capabilities)) &&
+  const receipt = subject.providerKind !== "ollama-chat" &&
+      (subject.providerKind !== "mlx-chat-completions" || supportsMlxTools(subject.capabilities)) &&
       Object.hasOwn(normalizedStore.receipts, subject.publicModelId)
     ? normalizedStore.receipts[subject.publicModelId]
     : undefined;
@@ -625,6 +626,9 @@ export async function recordPassedCertification(
   { now = new Date() } = {},
 ) {
   const subject = createCertificationSubject(input);
+  if (subject.providerKind === "ollama-chat") {
+    throw new Error("Ollama models support text-only requests and cannot be certified for tools");
+  }
   if (subject.providerKind === "mlx-chat-completions" && !supportsMlxTools(subject.capabilities)) {
     throw new Error("The local MLX model has no reviewed tool protocol identity");
   }

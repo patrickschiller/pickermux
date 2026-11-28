@@ -190,9 +190,12 @@ const HISTORICAL_CHAT_RECOVERY_DOC =
 function usage() {
   return `PickerMux — Codex + external providers, one model picker
 
-Use local or remote models through LM Studio or an explicitly configured
-compatible Responses provider. LM Studio adds loaded-model discovery;
-other providers require a model allowlist. The local mlx-chat-completions provider
+Use local or remote models through LM Studio, Ollama Desktop, or an explicitly
+configured compatible Responses provider. LM Studio adds loaded-model discovery;
+other providers require a model allowlist. The local ollama-chat provider uses
+Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
+It requires Ollama 0.18.1 or newer.
+The local mlx-chat-completions provider
 loads pinned HF snapshots without LM Studio; reviewed Kolibri tools require certification.
 Keep the configured MLX server running during bridge startup and certification.
 Other Chat Completions servers are not supported by this adapter.
@@ -282,7 +285,8 @@ provider stanza for your configuration; it never edits the active Codex configur
 --context-window N (1024–262144) and --max-output-tokens N (1–2048) bind the profile.
 Snapshots resolve to immutable HF revisions. Unreviewed repository Python is rejected.
 token-performance-v1 shows measured output generation tokens/s after a finalized
-MLX turn, excluding prefill/network time; timing is volatile and unavailable after restart.
+Ollama or MLX turn, excluding prefill/network time; timing is volatile and
+unavailable after restart.
 Live tests can take several minutes per model. Keep configured models available and Codex fully closed.
 Progress is written to stderr; --json keeps stdout machine-readable.
 LM Studio context compaction uses one bounded summary request without tool schemas.
@@ -974,6 +978,7 @@ async function refresh({
     });
     const selection = await reconcileSelectedCatalogModel({
       config,
+      currentConfig: rollbackConfig,
       currentCatalog,
       nextCatalog: built.catalog,
       configPath: paths.configPath,
@@ -1881,9 +1886,8 @@ export async function certify({
   if (directOnly && onlyUncertified) {
     throw new Error("directOnly cannot reuse existing certification receipts");
   }
-  const textOnlyProviders = new Set((config.providers ?? [])
-    .filter((provider) => provider.kind === "mlx-chat-completions")
-    .map((provider) => provider.id));
+  const providerKinds = new Map((config.providers ?? [])
+    .map((provider) => [provider.id, provider.kind]));
   const [managedConfig, service, runtime] = await Promise.all([
     configStatusImpl({ configPath: paths.configPath, statePath: paths.statePath }),
     serviceStatusImpl({
@@ -1901,10 +1905,17 @@ export async function certify({
     discoverImpl({ config, credentialResolver }),
     listPendingImpl(paths.certificationPath),
   ]);
-  const isTextOnly = (entry) => textOnlyProviders.has(entry.providerId) && !supportsMlxTools(entry.capabilities);
+  const isTextOnly = (entry) => {
+    const kind = providerKinds.get(entry.providerId);
+    return kind === "ollama-chat" ||
+      (kind === "mlx-chat-completions" && !supportsMlxTools(entry.capabilities));
+  };
   const textOnly = discovery.models.filter(isTextOnly);
-  if (!all && textOnly.some((entry) => entry.id === model)) {
-    throw new Error("The local MLX model has no reviewed tool protocol; upgrade its server before certification");
+  const selectedTextOnly = all ? undefined : textOnly.find((entry) => entry.id === model);
+  if (selectedTextOnly) {
+    throw new Error(providerKinds.get(selectedTextOnly.providerId) === "ollama-chat"
+      ? "Ollama models support text-only requests and cannot be certified for tools"
+      : "The local MLX model has no reviewed tool protocol; upgrade its server before certification");
   }
   const supported = discovery.models.filter((entry) => !isTextOnly(entry));
   const supportedIds = new Set(discovery.models.map((entry) => entry.id));

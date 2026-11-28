@@ -680,3 +680,27 @@ test("store validation fails closed for corrupt or unsupported receipts", async 
   await writeFile(storePath, "{not-json\n", { mode: 0o600 });
   await assert.rejects(readCertificationStore(storePath), /Failed to parse/u);
 });
+
+test("Ollama cannot acquire or reuse a tool certification receipt", async (t) => {
+  const { storePath } = await fixture(t);
+  const ollama = subject({
+    providerKind: "ollama-chat",
+    providerId: "ollama",
+    publicModelId: "ollama/gemma3:4b",
+    upstreamModelId: "gemma3:4b",
+    baseUrl: "http://127.0.0.1:11434",
+  });
+  await assert.rejects(
+    recordPassedCertification(storePath, ollama, allGates()),
+    /Ollama models support text-only requests/u,
+  );
+  const store = await readCertificationStore(storePath);
+  assert.deepEqual(store.receipts, {});
+  store.receipts[ollama.publicModelId] = {
+    fingerprint: computeCertificationFingerprint(ollama),
+    passedAt: "2026-01-01T00:00:00.000Z",
+    gates: allGates({ toolSearch: true }),
+  };
+  assert.equal(evaluateModelCertification(store, ollama).status, "missing");
+  assert.equal(evaluateEfficientFidelityCertification(store, ollama).status, "missing");
+});

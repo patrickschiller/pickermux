@@ -117,6 +117,7 @@ function visibleText(response) {
 export async function runBridgeLiveCheck({
   baseUrl,
   model,
+  providerKind,
   fetchImpl = globalThis.fetch,
   timeoutMs = 180_000,
 }) {
@@ -127,7 +128,7 @@ export async function runBridgeLiveCheck({
     body: JSON.stringify({
       model,
       input: "Reply with exactly P4_DOCTOR_OK and nothing else.",
-      reasoning: { effort: "ultra" },
+      ...(providerKind === "ollama-chat" ? {} : { reasoning: { effort: "ultra" } }),
       max_output_tokens: 256,
       stream: false,
     }),
@@ -340,13 +341,18 @@ export async function runBridgeDoctor({
     const loadedMode = config.providers.some(
       (provider) => provider.discovery?.mode === "loaded",
     );
+    const ollama = discovery.models.some((model) => model.providerKind === "ollama-chat");
+    const modelState = ollama ? "available" : "loaded";
+    const policy = loadedMode
+      ? (ollama ? " via discovery and allowlist" : " via automatic discovery")
+      : " via allowlist";
     checks.push(
       check(
         "external-discovery",
         nativeOnly || loadedMode || discovery.models.length > 0,
         nativeOnly
           ? "Native-only configuration; no external providers configured"
-          : `${discovery.models.length} loaded external LLM(s)${loadedMode ? " via automatic discovery" : " via allowlist"}`,
+          : `${discovery.models.length} ${modelState} external LLM(s)${policy}`,
       ),
     );
   } catch (error) {
@@ -511,6 +517,7 @@ export async function runBridgeDoctor({
       await runBridgeLiveCheck({
         baseUrl: bridgeBaseUrl(config, runtime),
         model: discovery.models[0].id,
+        providerKind: discovery.models[0].providerKind,
         fetchImpl,
       });
       checks.push(check("live-external-response", true, "P4_DOCTOR_OK through bridge"));

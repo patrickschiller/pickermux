@@ -8,6 +8,7 @@ import {
   discoverLmStudio,
 } from "./discovery.mjs";
 import { createCredentialResolver } from "./keychain-credentials.mjs";
+import { discoverOllamaModels } from "./ollama-discovery.mjs";
 
 const LM_STUDIO_REASONING_OPTIONS = Object.freeze({
   none: "none",
@@ -294,17 +295,20 @@ export async function discoverBridgeModels({
       continue;
     }
 
-    const mapped = await discoverGenericProvider({
-      provider,
-      fetchImpl,
-      credentialResolver: resolveCredential,
-      timeoutMs,
-    });
+    const ollama = provider.kind === "ollama-chat";
+    const mapped = ollama
+      ? await discoverOllamaModels({ provider, fetchImpl, timeoutMs })
+      : await discoverGenericProvider({
+        provider,
+        fetchImpl,
+        credentialResolver: resolveCredential,
+        timeoutMs,
+      });
     models.push(...mapped);
     providers.push({
       id: provider.id,
-      source: provider.kind === "mlx-chat-completions"
-        ? "mlx-chat-completions"
+      source: ollama || provider.kind === "mlx-chat-completions"
+        ? provider.kind
         : "openai-compatible-models",
       models: mapped,
       skipped: [],

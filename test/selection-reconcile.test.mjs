@@ -100,6 +100,33 @@ test("a still-valid external or native selection is never rewritten", async () =
   }
 });
 
+test("replacing a provider only reconciles a catalog owned by the previous config", async () => {
+  const unconfigured = model("unconfigured/model:tag", ["none"]);
+  const nextConfig = validateBridgeConfig({ schemaVersion: 2, bridge: {}, providers: [] });
+  const options = {
+    config: nextConfig,
+    currentConfig: config,
+    currentCatalog: { models: [native, external] },
+    nextCatalog: { models: [native] },
+    statusImpl: async () => ({
+      installed: true,
+      healthy: true,
+      model: external.slug,
+      modelReasoningEffort: "low",
+    }),
+    restoreImpl: async ({ defaultModel, defaultModelReasoningEffort }) => ({
+      changed: true, model: defaultModel, modelReasoningEffort: defaultModelReasoningEffort,
+    }),
+  };
+
+  assert.equal((await reconcileSelectedCatalogModel(options)).model, native.slug);
+  await assert.rejects(reconcileSelectedCatalogModel({
+    ...options,
+    currentCatalog: { models: [native, external, unconfigured] },
+    restoreImpl: () => assert.fail("must leave an unowned catalog unchanged"),
+  }), /unconfigured\/model:tag/u);
+});
+
 test("an external model that loses the selected effort also resets to defaults", async () => {
   let restoreCalls = 0;
   const result = await reconcileSelectedCatalogModel({

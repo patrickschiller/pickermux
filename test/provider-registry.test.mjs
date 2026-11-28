@@ -430,3 +430,57 @@ test("does not permit config to override the native destination", () => {
     /unsupported property native/u,
   );
 });
+
+test("keeps Ollama model routes bound to configuration and ignores stale tool authority", () => {
+  const input = config();
+  input.providers = [{
+    id: "ollama",
+    kind: "ollama-chat",
+    baseUrl: "http://127.0.0.1:11434",
+    allowPrivateNetwork: true,
+    models: [{
+      id: "publisher/gemma3:4b",
+      slug: "ollama/gemma",
+      displayName: "Local Gemma",
+      type: "llm",
+      contextWindow: 4_096,
+    }],
+  }];
+  const registry = buildProviderRegistry({
+    mixedCatalog: { models: [...bundledCatalog().models, {
+      slug: "ollama/gemma",
+      tool_mode: "direct",
+      shell_type: "unified_exec",
+      supports_search_tool: true,
+      default_reasoning_level: "high",
+      supported_reasoning_levels: [{ effort: "high" }],
+      context_window: 32_768,
+    }] },
+    config: input,
+    discoveredModels: [{
+      id: "ollama/gemma",
+      upstreamId: "other-model:latest",
+      contextWindow: 32_768,
+      reasoningEffort: "high",
+      reasoningEfforts: ["high"],
+      reasoningEffortMap: { high: "high" },
+    }],
+  });
+  const route = registry.resolve("ollama/gemma");
+  assert.equal(Object.isFrozen(route), true);
+  assert.equal(route.providerKind, "ollama-chat");
+  assert.equal(route.baseUrl, "http://127.0.0.1:11434");
+  assert.equal(route.upstreamModel, "publisher/gemma3:4b");
+  assert.equal(route.model.contextWindow, 4_096);
+  assert.equal(route.toolsEnabled, false);
+  assert.equal(route.clientToolSearchEnabled, false);
+  assert.equal(route.reasoningEffort, "none");
+  assert.deepEqual(route.reasoningEfforts, ["none"]);
+  assert.equal(route.reasoningEffortMap, undefined);
+  assert.equal(route.credentialEnv, undefined);
+  assert.equal(route.credentialKeychain, undefined);
+  assert.equal(registry.resolve("gpt-5.6-sol").baseUrl, NATIVE_CODEX_BASE_URL);
+  for (const slug of ["ollama/", "ollama/Gemma", "publisher/gemma3:4b"]) {
+    assert.throws(() => registry.resolve(slug), UnknownModelError);
+  }
+});

@@ -510,3 +510,22 @@ test("live bridge check sends the namespaced model with ultra and verifies marke
   assert.equal(request.json.reasoning.effort, "ultra");
   assert.deepEqual(result, { responseId: "response-test", text: "P4_DOCTOR_OK" });
 });
+
+test("the Ollama live check uses a plain text response without reasoning controls", async () => {
+  const result = await runBridgeLiveCheck({
+    baseUrl: "http://127.0.0.1:4210/c/private/v1",
+    model: "ollama/gemma3:4b",
+    providerKind: "ollama-chat",
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.model, "ollama/gemma3:4b");
+      assert.equal(body.stream, false);
+      assert.equal(Object.hasOwn(body, "reasoning"), false);
+      return Response.json({
+        id: "response-test",
+        output: [{ content: [{ type: "output_text", text: "P4_DOCTOR_OK" }] }],
+      });
+    },
+  });
+  assert.deepEqual(result, { responseId: "response-test", text: "P4_DOCTOR_OK" });
+});

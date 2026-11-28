@@ -107,11 +107,13 @@ with the existing status polling, normally about every five seconds, after
 the response finishes. No additional inference or provider-history request is
 made to collect them.
 
-Counts come from the provider's Responses `usage` fields. Input includes the
-context, instructions, and tool definitions the provider processes. Cached
-input and reasoning output are already included in their respective counts
-and are not added again. Total is Input plus Output. These are request-usage
-figures, not the number of unique tokens in a chat or its current context size.
+Counts come from the provider's Responses `usage` fields or the equivalent
+fields of a dedicated adapter. Ollama sends `prompt_eval_count` and
+`eval_count` and reports generation time in `eval_duration`. Input includes
+the context, instructions, and tool definitions the provider processes. Cached
+input and reasoning output count toward their respective provider totals when
+reported. Total is Input plus Output. The menu reports usage per request,
+including tokens that may have appeared in earlier context.
 
 An aborted response, missing or malformed usage, an unsupported response
 format, or a compressed passthrough reply is marked **Unavailable**. Fully
@@ -262,17 +264,15 @@ The menu offers actions according to the current validated state:
 | Remove PickerMux completely… (Config) | Preview and confirm native Codex restoration plus complete owned removal, then stop background actions and explain app deletion in Finder. |
 
 The app controls models from the installed provider configuration, including
-local or remote compatible Responses providers. New GUI installations use
-LM Studio by default. For another provider, activate a custom configuration
-through the CLI first; later app actions reuse it. There is no provider
-selection or credential editor in the current GUI. See
+local Ollama models and compatible Responses providers. New GUI installations
+use LM Studio by default. Activate another provider through the CLI with a
+custom configuration. Later app actions reuse it. See
 [supported provider kinds](CONFIGURATION.md#supported-provider-kinds).
 
 With LM Studio, load the desired weights and start its server before refreshing
-or installing. Other Responses providers use explicit model allowlists and
-must keep their configured models available. Model downloads,
-load/unload controls, and chaining an active Ollama gateway through PickerMux
-are outside this release.
+or installing. With Ollama, keep Ollama Desktop running with the allowlisted
+models installed. Both providers manage downloads and models in their own apps.
+[Ollama setup](CONFIGURATION.md#ollama-desktop).
 
 In **Config**, login startup uses `SMAppService.mainApp`. Automatic refresh
 and notifications are off by default. An enabled automatic refresh runs once
@@ -341,6 +341,10 @@ Native restoration rejects foreign, edited or ambiguous routing state and
 cannot be combined with `--force`.
 
 ## Switching from Ollama or cleaning configuration
+
+To serve local Ollama models through PickerMux, use the
+[Ollama provider setup](CONFIGURATION.md#ollama-desktop). The gateway switch
+below concerns ownership of the Codex picker settings.
 
 PickerMux and Ollama can both write the root gateway and model-catalog fields.
 The preview identifies an Ollama integration only from its supported local

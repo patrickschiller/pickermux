@@ -178,6 +178,8 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
   return assignments.map(({ provider, configuredModel, catalogModel, upstreamModel }) => {
     const live = discovered.get(catalogModel.slug);
     const mlx = provider.kind === "mlx-chat-completions";
+    const ollama = provider.kind === "ollama-chat";
+    const fixedModelProfile = mlx || ollama;
     const mlxIdentityMatches = mlx && live?.upstreamId === upstreamModel &&
       live?.contextWindow === configuredModel?.contextWindow &&
       (configuredModel?.mlxProfileDigest === undefined ||
@@ -195,16 +197,16 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
           type: "llm",
           contextWindow: catalogModel.context_window,
         };
-    if (live && !mlx) {
+    if (live && !fixedModelProfile) {
       model.displayName = live.displayName ?? model.displayName;
       model.type = live.type ?? model.type;
       model.contextWindow = live.contextWindow ?? model.contextWindow;
     }
-    const reasoningEffort = mlx ? "none" :
+    const reasoningEffort = fixedModelProfile ? "none" :
       live?.reasoningEffort ?? configuredModel?.reasoningEffort ?? catalogProfile.reasoningEffort;
-    const reasoningEfforts = mlx ? ["none"] :
+    const reasoningEfforts = fixedModelProfile ? ["none"] :
       live?.reasoningEfforts ?? configuredModel?.reasoningEfforts ?? catalogProfile.reasoningEfforts;
-    const reasoningEffortMap = mlx ? undefined :
+    const reasoningEffortMap = fixedModelProfile ? undefined :
       live?.reasoningEffortMap ??
       configuredModel?.reasoningEffortMap ??
       (provider.kind === "lmstudio-responses"
@@ -220,13 +222,13 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
       kind: "external",
       slug: catalogModel.slug,
       compactionModelHash: catalogModel.comp_hash,
-      upstreamModel: mlx ? upstreamModel : live?.upstreamId ?? upstreamModel,
+      upstreamModel: fixedModelProfile ? upstreamModel : live?.upstreamId ?? upstreamModel,
       providerId: provider.id,
       providerKind: provider.kind,
       baseUrl: provider.baseUrl,
       allowPrivateNetwork: provider.allowPrivateNetwork,
       toolsEnabled:
-        (!mlx || mlxTools) && catalogModel.tool_mode === "direct" &&
+        !ollama && (!mlx || mlxTools) && catalogModel.tool_mode === "direct" &&
         catalogModel.shell_type === "unified_exec",
       clientToolSearchEnabled:
         (provider.kind === "lmstudio-responses" || mlxTools) &&

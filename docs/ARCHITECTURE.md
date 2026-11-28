@@ -1,8 +1,6 @@
 # PickerMux Architecture
 
-This document describes PickerMux v0.41.0.
-It is intended for contributors, security reviewers, and users who want to
-understand what runs on their Mac.
+This guide explains what PickerMux runs on your Mac.
 
 ## Design goals
 
@@ -36,6 +34,7 @@ flowchart TB
     subgraph Providers[Upstream providers]
         Native[Native Codex backend]
         LM[LM Studio]
+        Ollama[Local Ollama]
         Other[Optional Responses-compatible provider]
         Kolibri[Managed MLX server]
     end
@@ -45,6 +44,7 @@ flowchart TB
     Bridge --> Registry
     Registry --> Native
     Registry --> LM
+    Registry --> Ollama
     Registry --> Other
     Registry --> Kolibri
     Sync --> Catalog
@@ -56,17 +56,35 @@ The service is installed as a user LaunchAgent. Its runtime copy lives outside
 the source checkout so macOS privacy protection on folders such as Documents
 does not break login-time startup.
 
-Configured external providers have three supported kinds. `lmstudio-responses`
+Configured external providers have four supported kinds. `lmstudio-responses`
 adds LM Studio-specific metadata discovery and request adapters.
 `openai-responses` supports explicitly configured local or remote Responses
 providers with a model allowlist verified through `/models`. Both route model
 requests through the Responses API and require exact model-bound certification
-before tool access. `mlx-chat-completions` is a separate experimental
-adapter for immutable local HF model profiles and reviewed Kolibri tools. General Chat Completions
-compatibility does not establish either contract. Automatic loaded-model discovery and the local context-compaction adapter
-remain LM Studio-specific; reviewed MLX tools can also certify Efficient Fidelity. The companion's
-first-install default is LM Studio; it also controls other providers activated
-through the CLI's custom configuration.
+before tool access. `ollama-chat` adapts the native Ollama chat API for
+local text models. `mlx-chat-completions` is a separate experimental adapter
+for immutable local HF model profiles and reviewed Kolibri tools. Automatic
+loaded-model discovery and the local context-compaction adapter remain
+LM Studio-specific. Reviewed MLX tools can also certify Efficient Fidelity.
+The companion's first-install default is LM Studio. It also controls other
+providers activated through the CLI's custom configuration.
+
+### Ollama text route
+
+The `ollama-chat` adapter uses a literal IPv4 loopback HTTP origin and an
+explicit list of tagged model IDs. Discovery verifies the installed tag
+with `/api/tags` and confirms local text completion and model context limits
+with `/api/show`. The route uses Ollama’s local-only model selector and sends
+the configured context window as `num_ctx`. Ollama models enter the catalog
+with a text-only profile and are excluded from tool certification.
+
+The adapter projects text instructions and full message history into
+`POST /api/chat`. It translates bounded UTF-8 NDJSON or JSON responses
+into the Responses format. Provider-visible data is limited to the local
+model selector, text messages, generation controls, and streaming preference.
+The adapter validates the terminal Ollama frame before publishing usage.
+Its output timing comes from `eval_duration` and is associated with the same
+request as `prompt_eval_count` and `eval_count`.
 
 ### MLX model and tool boundary
 
@@ -586,8 +604,12 @@ from response forwarding, retains only validated numeric usage, and records
 one outcome when the relay finishes. The observer is absent from native,
 standalone-search, and recognized certification paths. LM Studio's summary
 request is counted from its original provider response, once, before its
-compaction envelope is generated. Generic Responses providers retain their
-existing byte-preserving passthrough contract.
+compaction envelope is generated. Ollama’s terminal `prompt_eval_count` and
+`eval_count` become standard Responses usage. When present, validated Ollama
+`eval_duration` in nanoseconds supplies the transient generation measurement
+for `token-performance-v1`, using that protocol’s millisecond precision.
+Generic Responses providers retain their existing byte-preserving passthrough
+contract.
 
 Only non-negative safe integer input/output counts are accepted. Total is
 their checked sum; a supplied provider total must agree. Cached input and

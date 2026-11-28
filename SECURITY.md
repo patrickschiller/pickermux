@@ -91,6 +91,15 @@ Native Codex request bodies remain byte preserving. Treat request logs produced
 by older PickerMux releases as sensitive because they may contain installation,
 session, thread, window, or turn identifiers.
 
+The `ollama-chat` adapter accepts only an IPv4 loopback HTTP origin and
+explicitly allowlisted, tagged text models. Discovery verifies the
+provider's local model selector and the model's reported context capacity.
+Inference includes the `:local` selector on every request so a tag that
+changes to a cloud alias fails at Ollama. PickerMux constructs the provider
+request from text messages and bounded generation controls. The route
+always has text-only authority, with fixed, redacted errors for unsupported
+responses. Token telemetry carries only counts and a generation duration.
+
 The experimental `mlx-chat-completions` kind has a separate reviewed contract.
 It accepts only an explicit loopback endpoint and singleton allowlist, checks
 the launcher's enforced context and managed profile digest against configuration,
