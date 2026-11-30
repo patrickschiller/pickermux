@@ -4,9 +4,10 @@ import path from "node:path";
 import { promisify, TextDecoder } from "node:util";
 
 import { inspectCodexAccountCache } from "./account-cache.mjs";
+import { readLimitedBody } from "./body-codec.mjs";
 import { loadCompanionServiceConfig, readCompanionPrivateFile } from "./companion-config.mjs";
 import { LOCAL_PROVIDER_PROFILE_MAX_MODELS } from "./bridge-config.mjs";
-import { getBridgeServiceStatus } from "./bridge-runtime.mjs";
+import { bridgeHealthUrl, getBridgeServiceStatus, readRuntime } from "./bridge-runtime.mjs";
 import { loadBundledCatalog, loadCodexClientVersion } from "./catalog.mjs";
 import { checkCurrentCompatibility } from "./compatibility-manifest.mjs";
 import { getConfigStatus, previewConfigIntegration } from "./config-manager.mjs";
@@ -156,6 +157,7 @@ const ERROR_MESSAGES = Object.freeze({
   UNINSTALL_PREFLIGHT_FAILED: "PickerMux removal ownership could not be verified. Keep Codex closed and review the installation.",
   PURGE_INCOMPLETE: "Full removal did not complete. Some provider credentials may already be absent. Keep Codex closed and review recovery before retrying.",
   UNINSTALL_FAILED: "PickerMux could not complete removal. Keep Codex closed and review the installation before retrying.",
+  OLLAMA_PROGRESS_UNAVAILABLE: "Live Ollama progress is unavailable.",
   ACTION_FAILED: "The PickerMux action could not complete. Inspect companion status.",
 });
 
@@ -251,7 +253,7 @@ function parseUniqueJson(text) {
   return parsed;
 }
 
-export function parseCompanionRequest(input) {
+function parseCompanionJson(input) {
   let bytes;
   if (typeof input === "string") {
     bytes = Buffer.from(input, "utf8");
@@ -263,7 +265,11 @@ export function parseCompanionRequest(input) {
   if (bytes.byteLength > COMPANION_MAX_REQUEST_BYTES) throw requestError("REQUEST_TOO_LARGE");
   let text;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { throw requestError(); }
-  const request = parseUniqueJson(text);
+  return parseUniqueJson(text);
+}
+
+export function parseCompanionRequest(input) {
+  const request = parseCompanionJson(input);
   if (!exactKeys(request, ["schemaVersion", "action", "confirmation", "previewToken", "localProvider"], ["schemaVersion", "action"])) throw requestError();
   if (request.schemaVersion !== COMPANION_SCHEMA_VERSION) throw requestError("UNSUPPORTED_SCHEMA");
   if (!COMPANION_ACTIONS.includes(request.action)) throw requestError();
@@ -316,7 +322,7 @@ export function parseCompanionRequest(input) {
   };
 }
 
-export async function readCompanionRequest(input, { timeoutMs = 10_000 } = {}) {
+async function readCompanionInput(input, parse, { timeoutMs = 10_000 } = {}) {
   if (!input || typeof input[Symbol.asyncIterator] !== "function" ||
     !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000) throw requestError();
   const iterator = input[Symbol.asyncIterator]();
@@ -337,7 +343,7 @@ export async function readCompanionRequest(input, { timeoutMs = 10_000 } = {}) {
       if (size > COMPANION_MAX_REQUEST_BYTES) throw requestError("REQUEST_TOO_LARGE");
       chunks.push(Buffer.from(chunk));
     }
-    const parsed = parseCompanionRequest(Buffer.concat(chunks));
+    const parsed = parse(Buffer.concat(chunks));
     complete = true;
     return parsed;
   } finally {
@@ -351,6 +357,48 @@ export async function readCompanionRequest(input, { timeoutMs = 10_000 } = {}) {
     if (typeof iterator.return === "function") {
       try { Promise.resolve(iterator.return()).catch(() => {}); } catch { /* Input cleanup has no authority. */ }
     }
+  }
+}
+
+export function readCompanionRequest(input, options) {
+  return readCompanionInput(input, parseCompanionRequest, options);
+}
+
+export function readCompanionOllamaProgressRequest(input, options) {
+  return readCompanionInput(input, (bytes) => {
+    const request = parseCompanionJson(bytes);
+    const keys = ["schemaVersion", "showThinking"];
+    if (!exactKeys(request, keys, keys) || typeof request.showThinking !== "boolean") throw requestError();
+    if (request.schemaVersion !== COMPANION_SCHEMA_VERSION) throw requestError("UNSUPPORTED_SCHEMA");
+    return request;
+  }, options);
+}
+
+export async function readInstalledOllamaProgress({
+  paths, showThinking, configImpl = loadCompanionServiceConfig, runtimeImpl = readRuntime, fetchImpl = fetch,
+} = {}) {
+  try {
+    if (typeof showThinking !== "boolean") throw requestError();
+    const [config, runtime] = await Promise.all([configImpl({ paths }), runtimeImpl(paths.runtimePath)]);
+    if (config.bridge.host !== "127.0.0.1" || !config.providers.some((provider) => provider.kind === "ollama-chat") ||
+        runtime.configPath !== paths.serviceConfigPath) throw requestError();
+    const reply = await fetchImpl(new URL("ollama-progress", bridgeHealthUrl(config, runtime)), {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ schemaVersion: COMPANION_SCHEMA_VERSION, showThinking }),
+      redirect: "error", signal: AbortSignal.timeout(2_000),
+    });
+    if (!reply.ok || !reply.body) {
+      await reply.body?.cancel().catch(() => {});
+      throw requestError();
+    }
+    const bytes = await readLimitedBody(reply.body, { maxBytes: 128 * 1024 });
+    const value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const fields = ["instanceId", "progress"];
+    if (!exactKeys(value, fields, fields) || value.instanceId !== runtime.instanceId) throw requestError();
+    return value.progress;
+  } catch {
+    // The bridge address and body can carry private capability and thinking text.
+    throw requestError("OLLAMA_PROGRESS_UNAVAILABLE");
   }
 }
 

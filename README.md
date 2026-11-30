@@ -150,6 +150,12 @@ upgrades. **Config → Token usage → Reset accumulated counts…** clears the
 accumulated totals and retains the latest request.
 [Token details](docs/MACOS_COMPANION.md#token-usage).
 
+**Ollama activity** follows the current request’s phase and elapsed time. The
+live output count and speed are estimates. Turn on **Show thinking** to see
+the text Ollama sends while the menu is open. Live activity requires PickerMux
+0.52.0 or newer in both the app and the installed backend.
+[Live Ollama activity](docs/MACOS_COMPANION.md#live-ollama-activity).
+
 ## Switch between LM Studio and Ollama
 
 From PickerMux 0.50.0, fully quit Codex, open **Config → Local provider**, and

@@ -1,7 +1,8 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
-import PickerMuxCompanionCore
+@testable import PickerMuxCompanionCore
 @testable import PickerMuxCompanion
 
 @MainActor
@@ -416,6 +417,42 @@ final class MenuViewportTests: XCTestCase {
     }
   }
 
+  func testOllamaThinkingClosesAndRevokesBeforeTheNextMenuPoll() async throws {
+    let sampled = expectation(description: "Open menu samples live progress")
+    let thinkingStarted = expectation(description: "Explicit selection requests thinking")
+    let revoked = expectation(description: "Closing revokes thinking after the outstanding request")
+    let executor = OllamaMenuExecutor(thinkingStarted: thinkingStarted, revoked: revoked)
+    let client = PickerMuxClient(executor: executor,
+      launcherResolver: { URL(fileURLWithPath: "/verified/installed/bin/pickermux.mjs") },
+      nodeResolver: { URL(fileURLWithPath: "/verified/node") })
+    let controller = CompanionController(pollingEnabled: false, client: client)
+    controller.snapshot = try menuSnapshot(providerStatus: .external, version: "0.52.0", localProviderStatus: .ollama)
+    let initialRequests = await executor.requests
+    XCTAssertEqual(initialRequests, [])
+    XCTAssertFalse(controller.displaysOllamaActivity)
+    let observer = controller.$ollamaLiveProgress.compactMap { $0 }.prefix(1).sink { _ in sampled.fulfill() }
+    defer { observer.cancel() }
+
+    controller.setMenuVisible(true)
+    await fulfillment(of: [sampled], timeout: 2)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    controller.setOllamaThinkingShown(true)
+    await fulfillment(of: [thinkingStarted], timeout: 2)
+
+    controller.setMenuVisible(false)
+    XCTAssertNil(controller.ollamaLiveProgress)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    XCTAssertFalse(controller.displaysOllamaActivity)
+    controller.setMenuVisible(true)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    let beforeRevocation = await executor.requests
+    XCTAssertEqual(beforeRevocation, [false, true])
+    await executor.finishThinking()
+    await fulfillment(of: [revoked], timeout: 2)
+    XCTAssertNil(controller.ollamaLiveProgress?.request?.thinking)
+    controller.setMenuVisible(false)
+  }
+
   private func menuSnapshot(providers: [[String: Any]]? = nil, performance: [String: Any]? = nil,
                             actions: [String]? = nil,
                             providerStatus: ProviderConfigurationKind? = nil,
@@ -556,5 +593,50 @@ private struct ContentProbe: Layout {
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
+
+
+private actor OllamaMenuExecutor: CompanionExecuting {
+  private let thinkingStarted: XCTestExpectation
+  private let revoked: XCTestExpectation
+  private(set) var requests: [Bool] = []
+  private var pendingThinking: CheckedContinuation<Void, Never>?
+
+  init(thinkingStarted: XCTestExpectation, revoked: XCTestExpectation) {
+    self.thinkingStarted = thinkingStarted
+    self.revoked = revoked
+  }
+
+  func run(executable: URL, arguments: [String], input: Data?, environment: [String: String], timeout: TimeInterval) async throws -> ProcessOutput {
+    guard arguments.suffix(2) == ["companion", "ollama-progress"], let input,
+          let request = try JSONSerialization.jsonObject(with: input) as? [String: Any],
+          let showsThinking = request["showThinking"] as? Bool else {
+      throw CompanionFailure.incompatibleProtocol
+    }
+    requests.append(showsThinking)
+    if showsThinking {
+      await withCheckedContinuation { continuation in
+        pendingThinking = continuation
+        thinkingStarted.fulfill()
+      }
+    } else if requests == [false, true, false] {
+      revoked.fulfill()
+    }
+    var row: [String: Any] = ["phase": "thinking", "elapsedMs": 1000]
+    if showsThinking {
+      row["thinking"] = "Synthetic thinking"
+      row["thinkingTruncated"] = false
+    }
+    let data = try JSONSerialization.data(withJSONObject: [
+      "schemaVersion": 1, "ok": true, "code": "OK",
+      "data": ["schemaVersion": 1, "activeRequests": 1, "request": row],
+    ])
+    return ProcessOutput(stdout: data, exitCode: 0)
+  }
+
+  func finishThinking() {
+    pendingThinking?.resume()
+    pendingThinking = nil
   }
 }

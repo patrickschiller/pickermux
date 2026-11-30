@@ -54,7 +54,7 @@ import { isCodexDesktopRunning, openCodexDesktop } from "./codex-desktop-state.m
 import { executeCompanionAction } from "./companion-actions.mjs";
 import { runCompanionCli } from "./companion-cli.mjs";
 import { loadCompanionServiceConfig, readCompanionPrivateFile, readCompanionServiceConfigSnapshot } from "./companion-config.mjs";
-import { CompanionControlError, COMPANION_UNINSTALL_CHANGES, collectCompanionStatus, createCompanionReadOnlyProbes } from "./companion-control.mjs";
+import { CompanionControlError, COMPANION_UNINSTALL_CHANGES, collectCompanionStatus, createCompanionReadOnlyProbes, readInstalledOllamaProgress } from "./companion-control.mjs";
 import { applyCompanionUpdate, checkForCompanionUpdate } from "./companion-update.mjs";
 import { BUNDLED_LMSTUDIO_CONFIG_FILE, previewBundledLmStudioSetup } from "./native-only-setup.mjs";
 import {
@@ -234,6 +234,7 @@ Usage:
   pickermux doctor [--config PATH] [--live] [--json]
   pickermux status [--config PATH] [--json]
   pickermux companion status
+  pickermux companion ollama-progress  (one versioned JSON request on stdin)
   pickermux companion run  (one versioned JSON request on stdin)
   pickermux uninstall [--force] [--remove-cli | --purge [--restore-native]] [--json]
 
@@ -3906,6 +3907,7 @@ export async function runPickerMuxCompanion(argv, {
   };
   return runCompanionCli(argv, {
     input, output, progressOutput, statusImpl,
+    ollamaProgressImpl: (showThinking) => readInstalledOllamaProgress({ paths, showThinking }),
     executeImpl: (request, { onProgress }) => executeCompanionAction(request, {
       statusImpl, validateDistributionImpl, sourceRoot, distributionPaths,
       withLockImpl, handlers: handlers ?? defaults, bundledManifestSha256, verifyBundledSourceImpl, onProgress,

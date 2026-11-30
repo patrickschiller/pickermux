@@ -649,6 +649,19 @@ The bounded status record associates either measurement with the usage from
 that same request. Generic Responses providers retain their existing
 byte-preserving passthrough contract.
 
+A separate in-memory tracker projects the latest active Ollama request,
+its phase and elapsed time. The live estimate uses one token per four UTF-8
+bytes of streamed answer and thinking text and averages the rate across
+observed stream samples. The companion polls the dedicated capability-scoped
+endpoint while its menu is visible. The installed CLI checks the runtime
+identity before returning a progress payload. A short, renewed display
+lease allows a bounded tail of Ollama’s thinking text to reach the local
+companion. Closed views revoke the lease, and expiry clears it if the
+companion stops polling. The tracker is independent of the exact terminal
+counts and generation timing, which continue through the existing numeric
+health and usage projections.
+[Ollama streaming and thinking fields](https://docs.ollama.com/capabilities/thinking#stream-the-reasoning-trace).
+
 Only non-negative safe integer input/output counts are accepted. Total is
 their checked sum; a supplied provider total must agree. Cached input and
 reasoning output are subsets and are not added again. Streaming counts are

@@ -3,8 +3,10 @@ import {
   companionFailure,
   companionSuccess,
   createCompanionProgress,
+  readCompanionOllamaProgressRequest,
   readCompanionRequest,
 } from "./companion-control.mjs";
+import { projectOllamaLiveProgress } from "./ollama-live.mjs";
 
 /** One bounded stdin request; all output is projected before crossing into Swift. */
 export async function runCompanionCli(argv, {
@@ -12,13 +14,19 @@ export async function runCompanionCli(argv, {
   output = process.stdout,
   progressOutput = process.stderr,
   statusImpl,
+  ollamaProgressImpl,
   executeImpl,
 } = {}) {
   let response;
   try {
-    if (argv.length !== 1 || !["status", "run"].includes(argv[0])) throw new CompanionControlError("INVALID_REQUEST");
+    if (argv.length !== 1 || !["status", "run", "ollama-progress"].includes(argv[0])) throw new CompanionControlError("INVALID_REQUEST");
     if (argv[0] === "status") {
       response = await statusImpl();
+    } else if (argv[0] === "ollama-progress") {
+      const { showThinking } = await readCompanionOllamaProgressRequest(input);
+      const progress = projectOllamaLiveProgress(await ollamaProgressImpl(showThinking), { showThinking });
+      if (!progress) throw new CompanionControlError("OLLAMA_PROGRESS_UNAVAILABLE");
+      response = { schemaVersion: 1, ok: true, code: "OK", data: progress };
     } else {
       const request = await readCompanionRequest(input);
       const result = await executeImpl(request, {

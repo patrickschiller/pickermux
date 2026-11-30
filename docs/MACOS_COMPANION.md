@@ -86,6 +86,29 @@ validation needs review rather than an automatic reinstallation. See
 [Node.js troubleshooting](TROUBLESHOOTING.md#companion-cannot-find-or-validate-the-cli-or-nodejs).
 Bridge actions remain unavailable until a validated status permits them.
 
+## Live Ollama activity
+
+Open the PickerMux menu during a local Ollama request to see **Ollama
+activity**. It shows the latest active request’s phase and elapsed time and
+updates while the menu is open. When Ollama starts streaming text,
+`≈` marks the approximate output count and speed. PickerMux estimates one
+token per four UTF-8 bytes of streamed answer and thinking text and averages
+the rate across observed stream samples.
+Ollama’s reported counts and measured generation speed appear in **Token
+usage** after the request finishes.
+
+Turn on **Show thinking** to see the thinking text your selected model
+supplies after you enable the switch. This uses the model’s current reasoning
+setting. The menu keeps a bounded recent portion for the active request,
+clears it when that request ends or you close the menu, and starts with the
+switch off each time you open the menu. PickerMux stores no thinking
+transcript.
+[Ollama thinking controls](CONFIGURATION.md#ollama-reasoning-settings).
+
+This section requires both PickerMux.app and its installed backend at
+0.52.0 or newer.
+[Missing Ollama activity or thinking](TROUBLESHOOTING.md#ollama-live-activity-or-thinking-is-missing).
+
 ## Token usage
 
 The panel shows a **Token usage** card for each visible external provider

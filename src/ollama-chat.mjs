@@ -455,6 +455,24 @@ function publishMetrics(value, status, usage, { onProjectedResponse, onGeneratio
   try { onGenerationDuration?.(milliseconds); } catch { /* Observation cannot affect inference. */ }
 }
 
+function publishProgressSample(message, hasToolCall, onProgressSample) {
+  if (!onProgressSample) return;
+  const hasThinking = Boolean(message.thinking);
+  const hasContent = message.content.length > 0;
+  if (!hasToolCall && !hasThinking && !hasContent) return;
+  const phase = hasToolCall ? "tool_call" : hasContent ? "responding" : "thinking";
+  // Measure the decoded UTF-8 text rather than frame count. Frame boundaries
+  // are independent of tokenization, and tool arguments stay out of progress.
+  const outputBytes = Buffer.byteLength(message.content) + (hasThinking ? Buffer.byteLength(message.thinking) : 0);
+  try {
+    onProgressSample({
+      phase,
+      outputBytes,
+      ...(hasThinking ? { thinkingDelta: message.thinking } : {}),
+    });
+  } catch { /* Observation cannot affect inference. */ }
+}
+
 function responseState(model, upstreamModel, reasoningEffort, ollamaWireModel) {
   if (!validName(model) || !validName(upstreamModel)) throw new TypeError("The Ollama route requires exact model names");
   if (!OLLAMA_REASONING_EFFORTS.includes(reasoningEffort)) throw new TypeError("The Ollama route requires a valid reasoning effort");
@@ -547,7 +565,7 @@ export function transformOllamaChatJson(buffer, {
 /** Ollama emits NDJSON; produce the Responses lifecycle upon clean EOF. */
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
-  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration,
+  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -610,6 +628,7 @@ export function createOllamaChatSseTransformer({
     }
     begin(output);
     appendText(output, value.message.content);
+    publishProgressSample(value.message, call !== undefined, onProgressSample);
   }
   function push(chunk) {
     responseAssert(!failed && !ended);

@@ -111,6 +111,7 @@ async function harness(t, {
     allowPrivateNetwork: true, toolsEnabled: false, model: { contextWindow: 8192 }, ...ollamaOverrides,
   };
   const registry = {
+    externalModels: [{ id: route.slug }, { id: ollamaRoute.slug }],
     listModels: () => [],
     resolve(model) {
       if (model === "native-example") return { kind: "native-openai", slug: model };
@@ -146,6 +147,9 @@ async function harness(t, {
     close: () => close(server),
     send: (body = {}, options = {}) => send({ port, path: `${base}/v1/responses`, body: { model: "lmstudio/example-model", input: "Hello", ...body }, ...options }),
     health: async () => JSON.parse((await send({ port, path: `${base}/health` })).body).tokenUsage,
+    healthSnapshot: async () => JSON.parse((await send({ port, path: `${base}/health` })).body),
+    live: (showThinking, options = {}) => send({ port, path: `${base}/ollama-progress`,
+      body: { schemaVersion: 1, showThinking }, ...options }),
     performance: async () => JSON.parse((await send({ port, path: `${base}/health` })).body).tokenPerformance,
     compact: (body) => send({ port, path: `${base}/v1/responses/compact`, body }),
     search: (body) => send({ port, path: `${base}/v1/alpha/search`, body }),
@@ -191,6 +195,96 @@ function codexPageContext(overrides = {}) {
     output: "private-page-canary", ...overrides,
   };
 }
+
+test("Ollama live progress is private, prospective and separate from authoritative final usage", async (t) => {
+  const proxy = await harness(t);
+  const started = Promise.withResolvers();
+  const firstFrame = Promise.withResolvers();
+  proxy.fixtures.push((response) => started.resolve(response));
+  const result = proxy.send({ model: OLLAMA_SLUG, input: "private-prompt-canary", stream: true }, {
+    onData: () => firstFrame.resolve(),
+  });
+  const upstream = await started.promise;
+  const health = await proxy.healthSnapshot();
+  assert.equal(health.ollamaLiveContractVersion, 1);
+  assert.equal(health.ollamaLive, undefined);
+  assert.equal((await proxy.live(true, { headers: { origin: "https://browser.invalid" } })).status, 403);
+  assert.equal((await proxy.live(true, { path: "/ollama-progress" })).status, 404);
+  assert.equal((await proxy.live(true, { path: `/c/${CAPABILITY}/wrong/../ollama-progress` })).status, 404);
+  assert.equal((await proxy.live(true, { body: undefined })).status, 405);
+  assert.equal((await proxy.live(true, { headers: { "content-encoding": "gzip" } })).status, 415);
+  const initial = await proxy.live(false);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers["cache-control"], "no-store");
+  const { instanceId, progress } = JSON.parse(initial.body);
+  assert.equal(instanceId, INSTANCE);
+  assert.equal(progress.activeRequests, 1);
+  assert.equal(progress.request.phase, "preparing");
+  assert.equal(progress.request.outputTokenEstimate, undefined);
+
+  upstream.writeHead(200, { "content-type": "application/x-ndjson" });
+  const think = (thinking) => ollamaReply("", { message: { role: "assistant", content: "", thinking } });
+  upstream.write(ndjson(think("before-opt-in-canary")));
+  await firstFrame.promise;
+  const optIn = JSON.parse((await proxy.live(true)).body).progress.request;
+  assert.equal(optIn.phase, "thinking");
+  assert.equal(optIn.outputTokenEstimate, 5);
+  assert.equal(optIn.thinking, undefined);
+
+  upstream.write(ndjson(think("opt-in-thought-canary"), ollamaReply("visible-answer-canary")));
+  let projected;
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    projected = JSON.parse((await proxy.live(true)).body).progress.request;
+    if (projected.phase === "responding") break;
+  }
+  assert.equal(projected.phase, "responding");
+  assert.equal(projected.outputTokenEstimate, 16);
+  assert.equal(projected.thinking, "opt-in-thought-canary");
+  assert.doesNotMatch(JSON.stringify(projected), /prompt-canary|visible-answer|model|requestId/u);
+  assert.deepEqual((await proxy.health()).providers, []);
+  assert.deepEqual((await proxy.performance()).providers, []);
+  assert.doesNotMatch((await proxy.live(false)).body.toString(), /canary/u);
+  assert.equal(JSON.parse((await proxy.live(true)).body).progress.request.thinking, undefined);
+
+  upstream.end(ndjson(ollamaTerminal()));
+  const final = await result;
+  assert.equal(final.status, 200);
+  assert.match(final.body.toString(), /response\.completed/u);
+  assert.doesNotMatch(final.body.toString(), /thought-canary|before-opt-in/u);
+  assert.deepEqual(JSON.parse((await proxy.live(true)).body).progress, { schemaVersion: 1, activeRequests: 0, request: null });
+  assert.deepEqual((await proxy.health()).providers[0].last, { status: "available", ...OLLAMA_SAMPLE });
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+  assert.doesNotMatch(JSON.stringify(await proxy.healthSnapshot()), /canary/u);
+});
+
+test("Ollama live progress skips nonstreaming and certification traffic and clears an aborted stream", async (t) => {
+  const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
+  const meter = async () => JSON.parse((await proxy.live(true)).body).progress;
+  const cases = [
+    { streaming: false, response: {}, active: 0 },
+    { streaming: true, response: { headers: { [CERTIFICATION_HEADER]: INSTANCE } }, active: 0 },
+    { streaming: true, response: { onData: (client) => client.destroy() }, active: 1 },
+  ];
+  for (const { streaming, response, active } of cases) {
+    const started = Promise.withResolvers();
+    proxy.fixtures.push((upstream) => started.resolve(upstream));
+    const client = proxy.send({ model: OLLAMA_SLUG, stream: streaming }, response);
+    const upstream = await started.promise;
+    assert.equal((await meter()).activeRequests, active);
+    const terminal = ollamaTerminal("answer", { model: OLLAMA_PINNED_MODEL });
+    if (active > 0) {
+      const upstreamClosed = new Promise((resolve) => upstream.once("close", resolve));
+      upstream.writeHead(200, { "content-type": "application/x-ndjson" });
+      upstream.write(ndjson(ollamaReply("answer", { model: OLLAMA_PINNED_MODEL })));
+      await Promise.all([client, upstreamClosed]);
+    } else {
+      upstream.writeHead(200, { "content-type": streaming ? "application/x-ndjson" : "application/json" });
+      upstream.end(streaming ? ndjson(terminal) : JSON.stringify(terminal));
+      assert.equal((await client).status, 200);
+    }
+    assert.equal((await meter()).activeRequests, 0);
+  }
+});
 
 test("native Ollama streaming replays only text and records the provider's decode duration", async (t) => {
   const proxy = await harness(t);

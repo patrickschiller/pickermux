@@ -193,6 +193,15 @@ public struct PickerMuxClient {
     try await resolvedStatus().snapshot
   }
 
+  public func ollamaProgress(showThinking: Bool) async throws -> OllamaLiveProgress {
+    let runtime = try nodeResolver()
+    let invocation = BackendInvocation(executable: runtime, leadingArguments: [try launcherResolver().path])
+    let input = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "showThinking": showThinking], options: [.sortedKeys])
+    let result = try await execute(invocation, arguments: ["companion", "ollama-progress"], input: input, timeout: 4, runtime: runtime)
+    guard result.exitCode == 0 else { throw CompanionFailure.processFailed }
+    return try OllamaLiveProgress.decode(result.stdout, showThinking: showThinking)
+  }
+
   public func checkUpdatesFromBundledBackend() async throws -> CompanionResult {
     let runtime = try await validatedRuntime()
     let selected = try await resolvedBundledStatus(runtime: runtime)

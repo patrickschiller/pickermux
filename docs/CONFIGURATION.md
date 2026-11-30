@@ -266,7 +266,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.51.1 checkout, run the
+2. From the PickerMux 0.52.0 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash
@@ -296,6 +296,13 @@ uses `eval_count` and `eval_duration`, which measures generation without model
 loading, prompt processing, or network transfer. A bridge restart clears the
 timing measurement. Counts are retained in the local usage ledger.
 [Ollama chat response fields](https://docs.ollama.com/api/chat).
+
+While a local request runs, **Ollama activity** in the menu shows the phase,
+elapsed time and estimated output count and rate from the stream. **Show
+thinking** displays the thinking text the selected model returns during that
+request. The switch controls display independently of the reasoning setting
+in Codex and resets when you close the menu.
+[Live Ollama activity](MACOS_COMPANION.md#live-ollama-activity).
 
 ## Kolibri MLX provider
 

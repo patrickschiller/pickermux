@@ -1413,6 +1413,7 @@ function relayUpstream({
   mlxResponse,
   ollamaResponse,
   tokenUsageObserver,
+  onOllamaProgressStart,
   measureRequestDuration = false,
 }) {
   return new Promise((resolve) => {
@@ -1430,12 +1431,14 @@ function relayUpstream({
     let totalTimer;
     let transformMode;
     let sseTransformer;
+    let ollamaProgress;
     const chatResponse = ollamaResponse ?? mlxResponse;
     const reportGenerationDuration = (duration) => tokenUsageObserver?.generationDuration(duration);
     const ollamaObserver = {
       ...ollamaResponse,
       onGenerationDuration: reportGenerationDuration,
       onProjectedResponse: (status, usage) => tokenUsageObserver?.projectedResponse(status, usage),
+      ...(onOllamaProgressStart ? { onProgressSample: (sample) => ollamaProgress?.sample(sample) } : {}),
     };
 
     const finish = (success = false) => {
@@ -1446,6 +1449,7 @@ function relayUpstream({
       clearTimeout(totalTimer);
       request.off("aborted", onClientAbort);
       response.off("close", onClientClose);
+      try { ollamaProgress?.finish(); } catch { /* Observation cannot affect inference. */ }
       tokenUsageObserver?.finish(success);
       resolve();
     };
@@ -1872,7 +1876,8 @@ function relayUpstream({
       () => timeout("UPSTREAM_TOTAL_TIMEOUT"),
       limits.upstreamTotalTimeoutMs,
     );
-    upstreamRequest.end(body);
+    try { ollamaProgress = onOllamaProgressStart?.(); } catch { /* Observation cannot affect inference. */ }
+    try { upstreamRequest.end(body); } catch (error) { fail(error); }
   });
 }
 
@@ -1890,6 +1895,7 @@ export function createResponsesProxy({
   externalRequestGate = async () => {},
   onTextOnlyCompaction,
   onTokenUsage,
+  onOllamaProgressStart,
 } = {}) {
   if (!registry || typeof registry.resolve !== "function") {
     throw new TypeError("A model registry with resolve(model) is required");
@@ -1905,6 +1911,9 @@ export function createResponsesProxy({
   }
   if (onTokenUsage !== undefined && typeof onTokenUsage !== "function") {
     throw new TypeError("onTokenUsage must be a function");
+  }
+  if (onOllamaProgressStart !== undefined && typeof onOllamaProgressStart !== "function") {
+    throw new TypeError("onOllamaProgressStart must be a function");
   }
   const limits = normalizeLimits(configuredLimits);
   const decodedResponsesBodyBytes = positiveInteger(
@@ -2213,6 +2222,8 @@ export function createResponsesProxy({
           mlxResponse,
           ollamaResponse,
           tokenUsageObserver,
+          onOllamaProgressStart: ollamaResponse?.stream === true && !certificationRequest
+            ? onOllamaProgressStart : undefined,
           measureRequestDuration: tokenUsageObserver !== undefined && route.providerKind === "lmstudio-responses" &&
             path === "/v1/responses" && compactionResponse === undefined,
         });

@@ -445,6 +445,72 @@ test("Ollama streams incremental UTF-8 text and defers checked terminal events u
     [...live, ...ending].map((_, index) => index));
 });
 
+test("Ollama reports live thinking and answer bytes outside the Responses lifecycle", () => {
+  const samples = [];
+  const timings = [];
+  const stream = createOllamaChatSseTransformer({
+    ...modelResponse,
+    onProgressSample(sample) {
+      samples.push(sample);
+      throw new Error("Observer failed");
+    },
+    onGenerationDuration: (value) => timings.push(value),
+  });
+  const thinking = { role: "assistant", content: "", thinking: "privates Denken 💭" };
+  const mixed = { role: "assistant", content: "Hallo 🌍", thinking: "weitere Gedanken" };
+  const nativeFrames = [
+    record(""),
+    record("", { message: thinking, eval_count: 99 }),
+    record("", { message: mixed }),
+    record(" Welt"),
+  ];
+  const streamed = [];
+  for (const frame of nativeFrames) {
+    streamed.push(...stream.push(line(frame)));
+  }
+  assert.deepEqual(samples, [
+    { phase: "thinking", outputBytes: Buffer.byteLength(thinking.thinking), thinkingDelta: thinking.thinking },
+    {
+      phase: "responding",
+      outputBytes: Buffer.byteLength(mixed.content + mixed.thinking),
+      thinkingDelta: mixed.thinking,
+    },
+    { phase: "responding", outputBytes: 5 },
+  ]);
+  const terminal = { role: "assistant", content: "!", thinking: "privater Abschluss" };
+  assert.deepEqual(stream.push(line(completed("", { message: terminal }))), []);
+  assert.deepEqual(timings, []);
+  streamed.push(...stream.finish());
+  const events = decodeEvents(streamed);
+  assert.equal(samples.length, 3);
+  assert.deepEqual(timings, [200]);
+  assert.equal(events.at(-1).response.output[0].content[0].text, "Hallo 🌍 Welt!");
+  assert.equal(events.at(-1).response.usage.output_tokens, 12);
+  assert.doesNotMatch(Buffer.concat(streamed).toString(), /privates Denken|weitere Gedanken|privater Abschluss/u);
+});
+
+test("Ollama samples valid tool activity without tool data or unauthorized samples", () => {
+  const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
+  const samples = [];
+  const onProgressSample = (sample) => samples.push(sample);
+  const stream = createOllamaChatSseTransformer({ ...modelResponse, ollamaWireModel: wireModel, toolCodec, onProgressSample });
+  const output = stream.push(line(toolsRecord(record(""), [nativeCall(functionTool.name, { secret: "private-arg" })])));
+  assert.deepEqual(samples, [{ phase: "tool_call", outputBytes: 0 }]);
+  assert.ok(decodeEvents(output).every((event) => event.item === undefined));
+  assert.throws(
+    () => stream.push(line(toolsRecord(record(""), [nativeCall("not-advertised")]))),
+    { code: "UPSTREAM_RESPONSE_ERROR" },
+  );
+  assert.deepEqual(samples, [{ phase: "tool_call", outputBytes: 0 }]);
+  assert.equal(stream.hasTerminalEvent(), false);
+
+  const untrusted = createOllamaChatSseTransformer({ ...modelResponse, onProgressSample });
+  assert.throws(() => untrusted.push(line(record("", {
+    message: { role: "assistant", content: "", thinking: "private trace", tool_calls: [nativeCall()] },
+  }))), { code: "OLLAMA_TOOL_OUTPUT_UNSUPPORTED" });
+  assert.deepEqual(samples, [{ phase: "tool_call", outputBytes: 0 }]);
+});
+
 test("Ollama restores a namespaced function in JSON and streams it only after clean EOF", () => {
   const tools = [{ type: "namespace", name: "mcp__reviewed", description: "Reviewed.", tools: [functionTool] }];
   const { normalized, toolCodec } = normalizeTools({

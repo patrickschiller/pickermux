@@ -120,6 +120,11 @@ public struct CompanionSnapshot: Decodable {
   public var supportsTokenUsage: Bool { capabilities.contains("token-usage-v1") || capabilities.contains("token-usage-v2") }
   public var supportsTokenUsageReset: Bool { capabilities.contains("token-usage-reset-v1") }
   public var supportsTokenPerformance: Bool { capabilities.contains("token-performance-v1") }
+  public var supportsOllamaLive: Bool {
+    !usesBundledBackend && installation.status == "installed" && service.status == "running" &&
+      (localProviderKind == .ollama || localProviderKind == .custom) &&
+      [0, 1].contains(compareCompanionVersions(version, "0.52.0") ?? -1)
+  }
 
   enum CodingKeys: String, CodingKey {
     case schemaVersion, capabilities, version, state, desktop, installation, managedConfig,

@@ -7,7 +7,7 @@ import test from "node:test";
 
 import { executeCompanionAction } from "../src/companion-actions.mjs";
 import { runCompanionCli } from "../src/companion-cli.mjs";
-import { COMPANION_ACTIONS } from "../src/companion-control.mjs";
+import { COMPANION_ACTIONS, readInstalledOllamaProgress } from "../src/companion-control.mjs";
 import { runPickerMuxCompanion } from "../src/cli.mjs";
 import { ConfigManagerError } from "../src/config-manager.mjs";
 import { BUNDLED_LMSTUDIO_SETUP_CHANGES } from "../src/native-only-setup.mjs";
@@ -441,6 +441,65 @@ test("companion CLI rejects options, oversized stdin and unknown schemas safely"
     assert.equal(result.ok, false);
     assert.equal(result.code, code);
   }
+});
+
+test("companion Ollama live progress requires explicit opt-in and returns a separate bounded projection", async () => {
+  const sample = { schemaVersion: 1, activeRequests: 1, request: {
+    phase: "thinking", elapsedMs: 321, outputTokenEstimate: 3, outputTokensPerSecond: 4,
+    thinking: "synthetic thinking text", thinkingTruncated: false,
+  } };
+  const seen = [];
+  for (const showThinking of [false, true]) {
+    const { result } = await cli(["ollama-progress"], JSON.stringify({ schemaVersion: 1, showThinking }), {
+      ollamaProgressImpl: async (reveal) => { seen.push(reveal); return sample; },
+    });
+    if (showThinking) assert.deepEqual(result.data, sample);
+    else assert.doesNotMatch(JSON.stringify(result), /synthetic thinking text|thinkingTruncated/u);
+  }
+  assert.deepEqual(seen, [false, true]);
+
+  for (const body of [
+    '{"schemaVersion":1}', '{"schemaVersion":1,"showThinking":"true"}',
+    '{"schemaVersion":1,"showThinking":false,"showThinking":true}',
+    '{"schemaVersion":1,"showThinking":true,"path":"private"}',
+  ]) {
+    const { result } = await cli(["ollama-progress"], body, {
+      ollamaProgressImpl: async () => assert.fail("invalid packets must not open live progress"),
+    });
+    assert.equal(result.code, "INVALID_REQUEST");
+  }
+});
+
+test("live progress reader verifies the installed bridge identity and redacts transport failures", async () => {
+  const paths = { runtimePath: "/fixture/runtime.json", serviceConfigPath: "/fixture/service-config.json" };
+  const runtime = { version: 1, instanceId: "fixture-instance", capability: "mock_0123456789_ABCDEFGHIJKLMN_options", configPath: paths.serviceConfigPath };
+  const config = { bridge: { host: "127.0.0.1", port: 9250 }, providers: [{ kind: "ollama-chat" }] };
+  const progress = { schemaVersion: 1, activeRequests: 0, request: null };
+  let fetches = 0;
+  const common = { paths, configImpl: async () => config, runtimeImpl: async () => runtime, showThinking: true };
+  assert.deepEqual(await readInstalledOllamaProgress({ ...common, fetchImpl: async (url, options) => {
+    fetches += 1;
+    assert.equal(url.origin, "http://127.0.0.1:9250");
+    assert.equal(url.pathname, `/c/${runtime.capability}/ollama-progress`);
+    assert.equal(options.method, "POST");
+    assert.equal(options.redirect, "error");
+    assert.deepEqual(JSON.parse(options.body), { schemaVersion: 1, showThinking: true });
+    return Response.json({ instanceId: runtime.instanceId, progress });
+  } }), progress);
+  assert.equal(fetches, 1);
+  for (const fetchImpl of [
+    async () => Response.json({ instanceId: "different-instance", progress }),
+    async () => Response.json({ instanceId: runtime.instanceId, progress, unexpected: secret }),
+    async () => new Response("x".repeat(128 * 1024 + 1)),
+    async () => { throw new Error(secret); },
+  ]) {
+    await assert.rejects(readInstalledOllamaProgress({ ...common, fetchImpl }), (error) =>
+      error.code === "OLLAMA_PROGRESS_UNAVAILABLE" && !error.message.includes(secret));
+  }
+  await assert.rejects(readInstalledOllamaProgress({ ...common,
+    configImpl: async () => ({ ...config, providers: [] }),
+    fetchImpl: async () => assert.fail("only Ollama configuration can request live progress"),
+  }), { code: "OLLAMA_PROGRESS_UNAVAILABLE" });
 });
 
 test("CLI action/progress envelopes discard private results and error text", async () => {

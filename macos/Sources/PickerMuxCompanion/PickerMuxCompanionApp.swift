@@ -47,10 +47,14 @@ struct PickerMuxCompanionApp: App {
 
 @MainActor
 final class CompanionController: ObservableObject {
-  @Published var snapshot: CompanionSnapshot?
+  @Published var snapshot: CompanionSnapshot? {
+    didSet { updateOllamaLivePolling() }
+  }
   @Published var statusFailure: CompanionFailure?
   @Published var message = "Checking PickerMux…"
-  @Published var busy: CompanionAction?
+  @Published var busy: CompanionAction? {
+    didSet { updateOllamaLivePolling() }
+  }
   @Published var refreshQueued = false
   @Published var operationNotice: String?
   @Published var operationNoticeAction: CompanionAction?
@@ -66,7 +70,11 @@ final class CompanionController: ObservableObject {
   @Published private(set) var localProviderLoadError: String?
   @Published var update: UpdateStatus?
   @Published var loginEnabled = SMAppService.mainApp.status == .enabled
-  @Published var removalState: CompanionRemovalState = .idle
+  @Published var removalState: CompanionRemovalState = .idle {
+    didSet { updateOllamaLivePolling() }
+  }
+  @Published private(set) var ollamaLiveProgress: OllamaLiveProgress?
+  @Published private(set) var showsOllamaThinking = false
   @Published var notificationsEnabled = UserDefaults.standard.bool(forKey: "statusNotifications")
   @Published var refreshOnClose = UserDefaults.standard.bool(forKey: "refreshOnClose") {
     didSet { UserDefaults.standard.set(refreshOnClose, forKey: "refreshOnClose") }
@@ -77,6 +85,10 @@ final class CompanionController: ObservableObject {
   private let lmStudioSetupConfirmation: (@MainActor (LMStudioSetupReview) async -> Bool)?
   private var backendUpgradePrompt = BackendUpgradePrompt()
   private var polling: Task<Void, Never>?
+  private var ollamaLivePolling: Task<Void, Never>?
+  private var menuVisible = false
+  private var ollamaLiveBackendIdentity: String?
+  private var hasOllamaLiveConnection = false
   private let operationQueue = CompanionOperationQueue()
   private var pendingManualChecks = 0
   private var configWindow: NSWindow?
@@ -166,7 +178,72 @@ final class CompanionController: ObservableObject {
     }
   }
 
-  deinit { polling?.cancel() }
+  deinit {
+    polling?.cancel()
+    ollamaLivePolling?.cancel()
+  }
+
+  var displaysOllamaActivity: Bool {
+    ollamaLiveBackendIdentity != nil && (snapshot?.localProviderKind == .ollama || hasOllamaLiveConnection)
+  }
+
+  func setMenuVisible(_ visible: Bool) {
+    guard menuVisible != visible else { return }
+    menuVisible = visible
+    updateOllamaLivePolling()
+  }
+
+  func setOllamaThinkingShown(_ shown: Bool) {
+    guard shown != showsOllamaThinking,
+          !shown || (ollamaLiveBackendIdentity != nil && hasOllamaLiveConnection) else { return }
+    showsOllamaThinking = shown
+    if !shown { ollamaLiveProgress = nil }
+    ollamaLivePolling?.cancel()
+    updateOllamaLivePolling()
+  }
+
+  private var visibleOllamaBackendIdentity: String? {
+    guard menuVisible, activityAllowed, busy == nil, let snapshot, snapshot.supportsOllamaLive,
+          snapshot.state == "ready", snapshot.integration.status == "pickermux" else { return nil }
+    return [snapshot.version, snapshot.localProviderKind?.rawValue ?? ""].joined(separator: ":")
+  }
+
+  private func updateOllamaLivePolling() {
+    let backendIdentity = visibleOllamaBackendIdentity
+    if ollamaLiveBackendIdentity != backendIdentity {
+      ollamaLiveBackendIdentity = backendIdentity
+      hasOllamaLiveConnection = false
+      ollamaLivePolling?.cancel()
+      if ollamaLiveProgress != nil { ollamaLiveProgress = nil }
+      if showsOllamaThinking { showsOllamaThinking = false }
+    }
+    guard backendIdentity != nil, ollamaLivePolling == nil else { return }
+    ollamaLivePolling = Task { [weak self] in await self?.pollOllamaLive() }
+  }
+
+  private func pollOllamaLive() async {
+    var thinkingLeaseRequested = false
+    while !Task.isCancelled && visibleOllamaBackendIdentity != nil {
+      let showThinking = showsOllamaThinking
+      thinkingLeaseRequested = thinkingLeaseRequested || showThinking
+      let progress = try? await client.ollamaProgress(showThinking: showThinking)
+      guard !Task.isCancelled else { break }
+      if progress != nil {
+        hasOllamaLiveConnection = true
+        thinkingLeaseRequested = showThinking
+      }
+      if progress != nil || ollamaLiveProgress != nil { ollamaLiveProgress = progress }
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+    if thinkingLeaseRequested {
+      // Wait for the last enabled poll before revoking its short-lived lease.
+      // The new task can send the revocation even when the poll was cancelled.
+      let client = self.client
+      await Task { _ = try? await client.ollamaProgress(showThinking: false) }.value
+    }
+    ollamaLivePolling = nil
+    updateOllamaLivePolling()
+  }
 
   func refreshStatus(manual: Bool = false) async {
     let generation = removal.generation
@@ -1014,6 +1091,7 @@ struct CompanionPanel: View {
         .padding(.vertical, 4)
       }
     }
+    .background(CompanionMenuVisibility(onChange: controller.setMenuVisible))
   }
 
   private var content: some View {
@@ -1089,6 +1167,13 @@ struct CompanionPanel: View {
             .padding(.bottom, 6)
             .disabled(!controller.activityAllowed || controller.busy != nil)
         }
+        if controller.displaysOllamaActivity {
+          OllamaActivityView(progress: controller.ollamaLiveProgress, showsThinking: Binding(
+            get: { controller.showsOllamaThinking },
+            set: { controller.setOllamaThinkingShown($0) }))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+        }
         if let snapshot = controller.snapshot {
           TokenUsageView(snapshot: snapshot)
             .padding(.horizontal, 14)
@@ -1157,6 +1242,56 @@ struct CompanionPanel: View {
     .disabled(!controller.canRun(action))
   }
 
+}
+
+// AppKit can hide the menu window without removing the SwiftUI content.
+private struct CompanionMenuVisibility: NSViewRepresentable {
+  let onChange: (Bool) -> Void
+
+  func makeNSView(context: Context) -> Observer {
+    let view = Observer(frame: .zero)
+    view.onChange = onChange
+    return view
+  }
+
+  func updateNSView(_ view: Observer, context: Context) {
+    view.onChange = onChange
+  }
+
+  static func dismantleNSView(_ view: Observer, coordinator: ()) {
+    NotificationCenter.default.removeObserver(view)
+    let onChange = view.onChange
+    view.onChange = nil
+    DispatchQueue.main.async { onChange?(false) }
+  }
+
+  final class Observer: NSView {
+    var onChange: ((Bool) -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      let notifications = NotificationCenter.default
+      notifications.removeObserver(self)
+      if let window {
+        notifications.addObserver(self, selector: #selector(visibilityChanged),
+          name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        notifications.addObserver(self, selector: #selector(windowWillClose),
+          name: NSWindow.willCloseNotification, object: window)
+      }
+      visibilityChanged()
+    }
+
+    @objc private func windowWillClose() {
+      onChange?(false)
+    }
+
+    @objc private func visibilityChanged() {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        onChange?(window?.isVisible == true && window?.occlusionState.contains(.visible) == true)
+      }
+    }
+  }
 }
 
 private struct OperationProgress: View {

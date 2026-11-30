@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.52.0": [
+    "- Follow the current Ollama request’s phase and elapsed time, with approximate live output tokens and tokens per second.",
+    "- Choose **Show thinking** in **Ollama activity** to display the thinking Ollama supplies while this menu is open.",
+    "- Use **Token usage** for Ollama’s reported counts and measured generation speed after the request. Update the app and installed backend for live activity.",
+  ],
   "0.51.1": [
     "- Accept larger function inventories on certified Ollama routes within the existing request-size bounds.",
     "- Accept valid Codex `request_country` metadata and leave it out of Ollama requests.",

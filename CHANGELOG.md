@@ -14,6 +14,17 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-11-30
+
+### Added
+
+- See the current Ollama request’s phase, elapsed time, and approximate output
+  count and rate in **Ollama activity**. **Token usage** shows Ollama’s reported
+  counts and generation speed after the request finishes.
+- Turn on **Show thinking** in the open menu to see the thinking text Ollama
+  supplies. PickerMux clears the bounded view when the request ends or the
+  menu closes and keeps thinking text out of saved usage and diagnostics.
+
 ## [0.51.1] - 2026-11-30
 
 ### Fixed
@@ -1309,6 +1320,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.52.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.0
 [0.51.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.1
 [0.51.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.0
 [0.50.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.3

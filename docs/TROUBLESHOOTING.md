@@ -192,6 +192,21 @@ duration and matching counts for the latest request. After a bridge restart,
 complete a new model request to obtain a fresh measurement.
 [Token usage and timing](MACOS_COMPANION.md#token-usage).
 
+## Ollama live activity or thinking is missing
+
+Check the versions of PickerMux.app and the installed backend in **Config**.
+Both must be at 0.52.0 or newer. Fully quit Codex before reviewing a backend
+update. Reopen Codex, select a local Ollama model, send a prompt, and open
+PickerMux’s menu while the request is running.
+
+If **Ollama activity** shows progress without thinking text, check the
+selected model’s reasoning setting in Codex and turn on **Show thinking** in
+the open menu. The display starts with the next thinking text Ollama sends.
+A short request can finish before the next live update. Exact counts and
+generation speed remain available in **Token usage** when Ollama reports
+them.
+[Ollama reasoning settings](CONFIGURATION.md#ollama-reasoning-settings).
+
 ## PickerMux rejects an Ollama request before generation
 
 HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED` means PickerMux rejected that
