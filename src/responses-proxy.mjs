@@ -1356,7 +1356,7 @@ function publicProxyError(error) {
     SEARCH_SERVICE_ERROR: "The native web search service could not complete the request",
     NOT_FOUND: "Endpoint not found",
     OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
-    OLLAMA_REQUEST_UNSUPPORTED: "This Ollama model supports local text chat; start a new chat for requests with tool history, attachments or compacted context",
+    OLLAMA_REQUEST_UNSUPPORTED: "PickerMux could not translate this request to Ollama's supported chat format",
     OLLAMA_REQUIRED_TOOL_NOT_CALLED: "Ollama completed the response without the required tool call",
     OLLAMA_TOOL_IDENTITY_CHANGED: "The certified Ollama runtime is unavailable or has changed. Start the reviewed server or refresh the picker and certify again",
     OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call without authority for this request. Check the model's tool certification and retry",

@@ -192,6 +192,21 @@ duration and matching counts for the latest request. After a bridge restart,
 complete a new model request to obtain a fresh measurement.
 [Token usage and timing](MACOS_COMPANION.md#token-usage).
 
+## PickerMux rejects an Ollama request before generation
+
+HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED` means PickerMux rejected that
+request before Ollama began generation. A certified model can hit this error
+if the request contains an unsupported shape.
+
+PickerMux 0.51.1 accepts larger function inventories within the existing
+request-size bounds and accepts valid Codex `request_country` metadata.
+PickerMux leaves that metadata out of the request to Ollama. Fully quit
+Codex, update the app and installed backend, then reopen Codex and retry
+the turn. Existing matching Direct receipts can be reused.
+
+If the request is still rejected, report the fixed code and app and backend
+versions. Keep the original request body private.
+
 ## An Ollama request fails while generating
 
 Version 0.50.2 distinguishes two Ollama response errors, even when

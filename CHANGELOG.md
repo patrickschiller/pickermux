@@ -14,6 +14,17 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-11-30
+
+### Fixed
+
+- Accept larger Codex function inventories on certified Ollama routes
+  within the existing request-size bounds. Function validation still
+  applies.
+- Accept valid Codex `request_country` metadata and omit it from Ollama
+  requests. Clarify that `OLLAMA_REQUEST_UNSUPPORTED` describes a rejected
+  request. Matching tool certifications remain valid.
+
 ## [0.51.0] - 2026-11-30
 
 ### Added
@@ -1298,6 +1309,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.51.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.1
 [0.51.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.0
 [0.50.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.3
 [0.50.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.2

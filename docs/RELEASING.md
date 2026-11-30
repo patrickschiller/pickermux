@@ -6,7 +6,7 @@ an external prerequisite. Earlier CLI archive releases remain available at
 their immutable version-pinned URLs. PickerMux is not published to npm.
 
 The maintainer tested the 0.30.0 candidate and authorized PR merge, tagging,
-and publication on 6 October 2026. The commands below use the 0.51.0 candidate;
+and publication on 6 October 2026. The commands below use the 0.51.1 candidate;
 every production signing and verification gate still applies.
 
 ## Preflight
@@ -46,7 +46,7 @@ https://github.com/patrickschiller/pickermux/releases/latest/download/PickerMux-
 The release tag still makes a download immutable:
 
 ```text
-https://github.com/patrickschiller/pickermux/releases/download/v0.51.0/PickerMux-macos-universal.dmg
+https://github.com/patrickschiller/pickermux/releases/download/v0.51.1/PickerMux-macos-universal.dmg
 ```
 
 The build retains its versioned DMG, app archive, backend manifest, companion
@@ -69,9 +69,9 @@ key available to `codesign`; the profile must already be usable by `notarytool`.
 Use fresh output directories, since the tools refuse to replace existing ones:
 
 ```bash
-node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.51.0
-node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.51.0 --output /tmp/pickermux-public-0.51.0 --tag v0.51.0
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.0 --tag v0.51.0
+node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.51.1
+node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.51.1 --output /tmp/pickermux-public-0.51.1 --tag v0.51.1
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.1 --tag v0.51.1
 ```
 
 The release builder signs and notarizes the app and DMG separately, staples
@@ -121,8 +121,8 @@ maintainer's Mac when using the local production route.
 After the exact approved commit is on main and all gates are ready:
 
 ```bash
-git tag -a v0.51.0 -m "PickerMux v0.51.0"
-git push origin v0.51.0
+git tag -a v0.51.1 -m "PickerMux v0.51.1"
+git push origin v0.51.1
 ```
 
 Watch the workflow through publication. If a candidate is wrong, fix the
@@ -146,10 +146,10 @@ production signing requirements above remain mandatory.
    replace its assets.
 
 ```bash
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.0 --tag v0.51.0
-gh release create v0.51.0 /tmp/pickermux-public-0.51.0/PickerMux-macos-universal.dmg \
-  --verify-tag --title "PickerMux v0.51.0" \
-  --notes-file /tmp/pickermux-public-0.51.0/release-notes.md
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.1 --tag v0.51.1
+gh release create v0.51.1 /tmp/pickermux-public-0.51.1/PickerMux-macos-universal.dmg \
+  --verify-tag --title "PickerMux v0.51.1" \
+  --notes-file /tmp/pickermux-public-0.51.1/release-notes.md
 ```
 
 Complete the independent public-download verification below before announcing
@@ -178,6 +178,15 @@ pinned backend upgrades through the existing setup transaction, preserving
 installed provider settings. Cancellation and failed activation must retain
 usable prior state; ordinary removal and deactivation continue using the
 validated installed backend.
+
+## 0.51.1 Ollama request compatibility acceptance
+
+Verify the DMG update from 0.51.0 and reuse a matching Direct receipt.
+Offline fixtures should exercise a certified request with more than 256
+functions within the existing byte bounds and a valid `request_country`
+value. Verify that PickerMux validates function definitions and omits the
+country metadata from Ollama's request. Malformed requests still fail before
+inference with a fixed diagnostic.
 
 ## 0.51.0 Ollama Direct tool acceptance
 

@@ -167,6 +167,20 @@ test("Ollama sends only the reviewed model's exact reasoning selections", () => 
   }
 });
 
+test("Ollama accepts and omits Codex request country metadata", () => {
+  const request = { input: "Hi" };
+  const expected = createOllamaChatRequest(request, route);
+  for (const request_country of ["GB", null]) {
+    assert.deepEqual(createOllamaChatRequest({ ...request, request_country }, route), expected);
+  }
+  for (const request_country of ["gb", "ÉE", "GB\n", "GBR", [], { country: "GB" }, 44, true]) {
+    assert.throws(
+      () => createOllamaChatRequest({ ...request, request_country }, route),
+      { statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED" },
+    );
+  }
+});
+
 test("Ollama refuses unsupported request semantics before creating a provider body", () => {
   const invalid = [
     { previous_response_id: "resp_opaque" },
@@ -226,6 +240,29 @@ test("Ollama projects normalized functions and choice only into the authorized t
     { tools: [], tool_choice: "required" },
   ]) {
     assert.throws(() => parse({ ...body, ...fields }), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
+  }
+});
+
+test("Ollama accepts a large reviewed function inventory within its byte limit", () => {
+  const tools = Array.from({ length: 420 }, (_, index) => ({ ...functionTool, name: `tool_${index}` }));
+  const body = { input: "Read a number.", tools };
+  const encoded = createOllamaChatRequest(body, toolsRoute, { allowTools: true });
+  const projected = JSON.parse(encoded);
+  assert.deepEqual(projected.tools.map(({ function: { name } }) => name), tools.map(({ name }) => name));
+  assert.doesNotMatch(encoded.toString(), /"strict"/u);
+  assert.deepEqual(
+    createOllamaChatRequest(body, toolsRoute, { allowTools: true, maxBytes: encoded.length }),
+    encoded,
+  );
+  assert.throws(
+    () => createOllamaChatRequest(body, toolsRoute, { allowTools: true, maxBytes: encoded.length - 1 }),
+    { statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED" },
+  );
+  for (const invalidTool of [tools[0], { ...functionTool, private: "do not forward" }]) {
+    assert.throws(
+      () => createOllamaChatRequest({ ...body, tools: [...tools, invalidTool] }, toolsRoute, { allowTools: true }),
+      { statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED" },
+    );
   }
 });
 

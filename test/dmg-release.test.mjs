@@ -774,6 +774,17 @@ test("0.51.0 offers digest-bound Ollama Direct tools as a verified DMG update", 
   });
 });
 
+test("0.51.1 release notes describe Ollama request compatibility and retained receipts", async (t) => {
+  const value = await fixture(t, "0.51.1");
+  const tag = "v0.51.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /larger function inventories.*existing request-size bounds/u);
+  assert.match(body, /request_country.*out of Ollama requests/u);
+  assert.match(body, /OLLAMA_REQUEST_UNSUPPORTED.*Direct receipts can be reused/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

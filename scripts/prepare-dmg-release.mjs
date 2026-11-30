@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.51.1": [
+    "- Accept larger function inventories on certified Ollama routes within the existing request-size bounds.",
+    "- Accept valid Codex `request_country` metadata and leave it out of Ollama requests.",
+    "- Clarify `OLLAMA_REQUEST_UNSUPPORTED` for requests rejected before generation. Existing matching Direct receipts can be reused.",
+  ],
   "0.51.0": [
     "- Certify eligible local models from Ollama 0.40.18 or newer for Direct tools in Codex.",
     "- With Codex fully quit, choose **Certify models…** or run `pickermux certify --model 'ollama/MODEL:TAG'`. Ollama certification starts only after this explicit action.",

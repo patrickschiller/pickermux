@@ -181,6 +181,9 @@ pass, reopen Codex and select the certified model. Codex handles tool
 execution and approvals.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification).
 
+For HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED`, see the
+[Ollama request compatibility guide](docs/TROUBLESHOOTING.md#pickermux-rejects-an-ollama-request-before-generation).
+
 ## Optional providers and voice
 
 Custom local or remote Responses providers use explicit model allowlists and

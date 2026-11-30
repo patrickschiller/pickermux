@@ -337,7 +337,7 @@ test("Ollama only ignores exact standalone Page records and still rejects tool r
   assert.deepEqual((await proxy.health()).providers, []);
 });
 
-test("certified Ollama advertises a namespaced local function and replays its exact result", async (t) => {
+test("certified Ollama accepts a large Codex function inventory and replays an exact result", async (t) => {
   const admitted = [];
   const proxy = await harness(t, {
     gate: async (admission) => admitted.push(admission), ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18",
@@ -353,12 +353,18 @@ test("certified Ollama advertises a namespaced local function and replays its ex
     }), ollamaTerminal("", { model: OLLAMA_PINNED_MODEL })));
   }, { body: JSON.stringify(ollamaTerminal("Version 0.51.0", { model: OLLAMA_PINNED_MODEL })) });
   const user = { type: "message", role: "user", content: "Read the package version" };
-  const tools = [{ type: "namespace", name: "workspace", tools: [{
-    type: "function", name: "read_version", description: "Read a version file",
-    parameters: { type: "object", properties: { filename: { type: "string" } }, required: ["filename"] },
-  }] }];
+  const tools = [
+    { type: "namespace", name: "workspace", tools: [{
+      type: "function", name: "read_version", description: "Read a version file",
+      parameters: { type: "object", properties: { filename: { type: "string" } }, required: ["filename"] },
+    }] },
+    { type: "namespace", name: "example_connector", tools: Array.from({ length: 420 }, (_, index) => ({
+      type: "function", name: `example_${index}`, parameters: { type: "object", properties: {} },
+    })) },
+  ];
   const first = await proxy.send({
     model: OLLAMA_SLUG, input: [user], stream: true, tools, tool_choice: "auto", parallel_tool_calls: false,
+    request_country: "DE",
   }, { headers: { authorization: "Bearer native-secret-canary", cookie: "native-cookie-canary" } });
   assert.equal(first.status, 200);
   const events = first.body.toString().split("\n").filter((line) => line.startsWith("data: "))
@@ -382,11 +388,12 @@ test("certified Ollama advertises a namespaced local function and replays its ex
   assert.equal(proxy.ollamaVersionChecks, 2);
   const [generation, replay] = proxy.upstreamRequests;
   assert.equal(generation.body.model, OLLAMA_PINNED_MODEL);
+  assert.equal(generation.body.tools.length, 421);
   assert.equal(replay.body.model, OLLAMA_PINNED_MODEL);
   assert.equal(replay.body.tools, undefined);
   assert.equal(replay.body.messages.at(-1).content, "0.51.0");
   assert.equal(replay.body.messages.at(-1).tool_call_id, replay.body.messages.at(-2).tool_calls[0].id);
-  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /native-secret-canary|native-cookie-canary|native-call-canary/u);
+  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /native-secret-canary|native-cookie-canary|native-call-canary|request_country/u);
   assert.deepEqual(proxy.credentialRequests, []);
   assert.equal((await proxy.health()).providers[0].requests, 2);
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);

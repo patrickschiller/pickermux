@@ -21,7 +21,7 @@ const REQUEST_KEYS = [
   "model", "input", "instructions", "stream", "max_output_tokens", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls", "store", "include", "metadata",
   "client_metadata", "text", "prompt_cache_key", "previous_response_id",
-  "truncation", "service_tier", "background", "stream_options",
+  "truncation", "service_tier", "background", "stream_options", "request_country",
 ];
 const MESSAGE_KEYS = [
   "type", "role", "content", "id", "status", "phase",
@@ -113,7 +113,7 @@ function textContent(content, role) {
 
 function toolInventory(body, allowTools) {
   requestAssert(body.tools === undefined || (Array.isArray(body.tools) &&
-    body.tools.length <= 256 && (allowTools || body.tools.length === 0)));
+    (allowTools || body.tools.length === 0)));
   const tools = new Map();
   for (const tool of body.tools ?? []) {
     requestAssert(onlyKeys(tool, ["type", "name", "description", "parameters", "strict"]) &&
@@ -247,6 +247,9 @@ export function createOllamaChatRequest(body, route, {
     (body.background === undefined || body.background === false) &&
     (body.store === undefined || typeof body.store === "boolean") &&
     (body.parallel_tool_calls === undefined || typeof body.parallel_tool_calls === "boolean") &&
+    (body.request_country === undefined || body.request_country === null ||
+      (typeof body.request_country === "string" && body.request_country.length === 2 &&
+        /^[A-Z]{2}$/u.test(body.request_country))) &&
     (body.include === undefined || (Array.isArray(body.include) && body.include.length === 0)));
   if (body.reasoning !== undefined && body.reasoning !== null) {
     requestAssert(onlyKeys(body.reasoning, ["effort", "summary"]) &&
