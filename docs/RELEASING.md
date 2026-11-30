@@ -184,6 +184,13 @@ installed provider settings. Cancellation and failed activation must retain
 usable prior state; ordinary removal and deactivation continue using the
 validated installed backend.
 
+### Update the Homebrew cask
+
+After public download verification passes, open a PR updating the version and
+SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
+published DMG from its release-body record. Check that the cask URL resolves to
+that version's signed DMG and the download matches the checksum before merging.
+
 ## 0.52.1 Ollama tool-stream acceptance
 
 Verify the DMG update from 0.52.0 with an existing matching Direct receipt.
