@@ -32,6 +32,9 @@ final class TokenUsageTests: XCTestCase {
     if !advertised.contains("native-only-lmstudio-setup-v1") {
       root.removeValue(forKey: "providerConfiguration")
     }
+    if !advertised.contains("local-provider-setup-v1") {
+      root.removeValue(forKey: "localProviderKind")
+    }
     if !advertised.contains("native-uninstall-v1") {
       root["actions"] = (root["actions"] as? [String])?.filter { !["uninstall", "uninstall-preview"].contains($0) }
     }
@@ -333,6 +336,22 @@ final class TokenUsageTests: XCTestCase {
     let filtered = measured.allowingOnly([.refresh], bundledBackend: true)
     XCTAssertEqual(filtered.tokenPerformance, measured.tokenPerformance)
     XCTAssertEqual(measured.transitionIdentity, legacy.transitionIdentity)
+  }
+
+  func testRequestThroughputDoesNotMasqueradeAsGenerationRate() throws {
+    var reading = counts()
+    reading["providerId"] = "lmstudio"
+    reading["status"] = "available"
+    reading["requestDurationMs"] = 2500
+    func document(_ fields: [String: Any]) -> [String: Any] {
+      ["schemaVersion": 1, "status": "available", "providers": [fields]]
+    }
+    let snapshot = try decodePerformance(document(reading))
+    let latest = try XCTUnwrap(snapshot.tokenUsage?.providers.first)
+    XCTAssertEqual(snapshot.tokenPerformance?.requestTokensPerSecond(for: latest), 12)
+    XCTAssertNil(snapshot.tokenPerformance?.outputTokensPerSecond(for: latest))
+    XCTAssertThrowsError(try decodePerformance(document(reading.merging(["generationDurationMs": 500]) { _, new in new })))
+    XCTAssertThrowsError(try decodePerformance(document(reading.merging(["requestDurationMs": 0]) { _, new in new })))
   }
 
   func testUnavailableAndMeasuredZeroGenerationRatesStayDistinct() throws {

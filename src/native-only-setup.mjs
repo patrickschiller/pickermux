@@ -101,8 +101,7 @@ export async function previewBundledLmStudioSetup({
   const canApply = nativeOnly && integrationReady;
   const targetConfig = canApply
     ? validateBridgeConfig({
-        schemaVersion: installedConfig.schemaVersion,
-        bridge: installedConfig.bridge,
+        ...installedConfig,
         providers: bundledDefault.providers,
       })
     : installedConfig;

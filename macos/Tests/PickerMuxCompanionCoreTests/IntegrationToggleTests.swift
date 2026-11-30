@@ -35,6 +35,25 @@ final class IntegrationToggleTests: XCTestCase {
     }
   }
 
+  func testRetainedLocalProviderRecoveryUsesConfigAndKeepsTheToggleDisabled() throws {
+    let retained = try snapshot(changes: [
+      "capabilities": ["integration-toggle-v1", "native-uninstall-v1", "native-only-lmstudio-setup-v1",
+                       "local-provider-setup-v1", "token-usage-v1"],
+      "tokenUsage": ["schemaVersion": 1, "status": "unavailable", "providers": []],
+      "state": "configuration-conflict",
+      "installation": ["status": "not-installed"], "managedConfig": ["status": "deactivated-alias-missing"],
+      "integration": ["status": "conflict"], "providerConfiguration": ["status": "external"],
+      "localProviderKind": "lmstudio",
+      "actions": ["configuration-preview", "local-provider-settings", "local-provider-preview", "local-provider-apply"],
+    ])
+    XCTAssertTrue(retained.hasRetainedLocalProviderRecovery)
+    let state = IntegrationToggleState(snapshot: retained)
+    XCTAssertFalse(state.canChange)
+    XCTAssertFalse(state.canReviewSetup)
+    XCTAssertTrue(state.guidance.contains("Choose a provider in Config"))
+    XCTAssertFalse(retained.allowingOnly([.configurationPreview]).hasRetainedLocalProviderRecovery)
+  }
+
   func testFreshPreviewAndConfirmationAreRequiredBeforeInstallation() async throws {
     let client = ToggleClient(snapshot: try snapshot(changes: ["installation": ["status": "not-installed"], "managedConfig": ["status": "not-installed"]]))
     var reviews = [IntegrationReview]()

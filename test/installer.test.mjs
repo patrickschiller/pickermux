@@ -2239,3 +2239,117 @@ async function installationSnapshot(paths) {
     versions: (await readdir(paths.versionsDirectory)).sort(),
   };
 }
+
+test("reviewed retained setup adopts only the exact launcher without replacing its inode", async (t) => {
+  const fixture = await temporaryFixture(t);
+  const paths = fixture.distributionPaths;
+  await mkdir(paths.launcherDirectory, { recursive: true, mode: 0o755 });
+  const contents = managedLauncherContents(paths);
+  await writeFile(paths.launcherPath, contents, { mode: 0o700 });
+  const retained = await lstat(paths.launcherPath);
+  const setup = (options = {}) => setupManagedDistribution({
+    sourceRoot: fixture.source, paths, activate: async () => ({}), ...options,
+  });
+
+  await assert.rejects(setup(), /unmanaged launcher/u);
+  assert.equal((await lstat(paths.launcherPath)).ino, retained.ino);
+  await setup({
+    allowRetainedLauncher: true,
+    activate: async () => {
+      const installed = await validateDistributionInstallation({ paths });
+      assert.equal(installed.installed, true);
+      assert.equal(installed.launcher.contents.toString(), contents);
+      return {};
+    },
+  });
+  assert.equal((await lstat(paths.launcherPath)).ino, retained.ino);
+  assert.equal(await readFile(paths.launcherPath, "utf8"), contents);
+  await assert.rejects(setup({ allowRetainedLauncher: true }), { code: "DISTRIBUTION_INVALID" });
+});
+
+test("reviewed retained setup rejects unverified launchers and unowned application state", async (t) => {
+  for (const scenario of ["missing", "foreign", "mode", "symbolic", "shared-inode", "unowned-state"]) {
+    await t.test(scenario, async (t) => {
+      const { source, distributionPaths: paths } = await temporaryFixture(t);
+      const contents = managedLauncherContents(paths);
+      await mkdir(paths.launcherDirectory, { recursive: true, mode: 0o755 });
+      let other;
+      if (["symbolic", "shared-inode"].includes(scenario)) {
+        other = path.join(paths.launcherDirectory, "unrelated");
+        await writeFile(other, contents, { mode: 0o700 });
+        const createLink = scenario === "symbolic" ? symlink : link;
+        await createLink(other, paths.launcherPath);
+      } else if (scenario !== "missing") {
+        await writeFile(paths.launcherPath, scenario === "foreign" ? "foreign\n" : contents, {
+          mode: scenario === "mode" ? 0o755 : 0o700,
+        });
+      }
+      if (scenario === "unowned-state") {
+        await mkdir(paths.applicationDirectory, { recursive: true, mode: 0o700 });
+        other = path.join(paths.applicationDirectory, "contributor-file");
+        await writeFile(other, contents, { mode: 0o600 });
+      }
+      const before = scenario === "missing" ? null : await lstat(paths.launcherPath);
+      await assert.rejects(setupManagedDistribution({
+        sourceRoot: source, paths, allowRetainedLauncher: true,
+        activate: () => assert.fail("unverified launcher cannot activate"),
+      }), scenario === "unowned-state" ? /contains unmanaged state/u : { code: "DISTRIBUTION_INVALID" });
+      assert.equal(await pathExists(paths.receiptPath), false);
+      assert.equal(await pathExists(paths.currentPath), false);
+      if (before) {
+        const after = await lstat(paths.launcherPath);
+        assert.equal(after.ino, before.ino);
+        assert.equal(after.mode, before.mode);
+      } else {
+        assert.equal(await pathExists(paths.launcherPath), false);
+      }
+      if (other) assert.equal(await readFile(other, "utf8"), contents);
+    });
+  }
+});
+
+test("reviewed retained setup rejects a replaced launcher even when its bytes are identical", async (t) => {
+  const { source, distributionPaths: paths } = await temporaryFixture(t);
+  const contents = managedLauncherContents(paths);
+  await mkdir(paths.launcherDirectory, { recursive: true, mode: 0o755 });
+  await writeFile(paths.launcherPath, contents, { mode: 0o700 });
+  const original = await lstat(paths.launcherPath);
+  const moved = path.join(paths.launcherDirectory, "contributor-saved-launcher");
+  await assert.rejects(setupManagedDistribution({
+    sourceRoot: source, paths, allowRetainedLauncher: true,
+    beforeControlCommit: async () => {
+      await rename(paths.launcherPath, moved);
+      await writeFile(paths.launcherPath, contents, { mode: 0o700 });
+    },
+    activate: () => assert.fail("replaced launcher cannot activate"),
+  }), { code: "DISTRIBUTION_INVALID" });
+  assert.notEqual((await lstat(paths.launcherPath)).ino, original.ino);
+  assert.equal((await lstat(moved)).ino, original.ino);
+  assert.equal(await readFile(paths.launcherPath, "utf8"), contents);
+  assert.equal(await pathExists(paths.receiptPath), false);
+  assert.deepEqual(await readdir(paths.versionsDirectory), []);
+});
+
+test("retained-launcher rollback leaves the launcher alone and removes new CLI authority", async (t) => {
+  for (const edited of [false, true]) {
+    await t.test(edited ? "concurrent edit" : "original file", async (t) => {
+      const { source, distributionPaths: paths } = await temporaryFixture(t);
+      const contents = managedLauncherContents(paths);
+      await mkdir(paths.launcherDirectory, { recursive: true, mode: 0o755 });
+      await writeFile(paths.launcherPath, contents, { mode: 0o700 });
+      const original = await lstat(paths.launcherPath);
+      await assert.rejects(setupManagedDistribution({
+        sourceRoot: source, paths, allowRetainedLauncher: true,
+        async activate() {
+          if (edited) await writeFile(paths.launcherPath, "concurrent edit\n");
+          throw new Error("synthetic service activation failure");
+        },
+      }), /previous CLI activation was restored.*synthetic service activation failure/u);
+      assert.equal((await lstat(paths.launcherPath)).ino, original.ino);
+      assert.equal(await readFile(paths.launcherPath, "utf8"), edited ? "concurrent edit\n" : contents);
+      assert.equal(await pathExists(paths.receiptPath), false);
+      assert.equal(await pathExists(paths.currentPath), false);
+      assert.deepEqual(await readdir(paths.versionsDirectory), []);
+    });
+  }
+});

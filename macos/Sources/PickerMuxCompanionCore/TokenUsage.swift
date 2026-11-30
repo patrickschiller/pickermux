@@ -141,10 +141,11 @@ public struct ProviderTokenPerformance: Decodable, Equatable, Identifiable {
   public let status: TokenUsageAvailability
   public let counts: TokenUsageCounts?
   public let generationDurationMs: Int?
+  public let requestDurationMs: Int?
   public var id: String { providerId }
 
   private enum CodingKeys: String, CodingKey {
-    case providerId, status, inputTokens, outputTokens, totalTokens, generationDurationMs
+    case providerId, status, inputTokens, outputTokens, totalTokens, generationDurationMs, requestDurationMs
   }
 
   public init(from decoder: Decoder) throws {
@@ -155,20 +156,23 @@ public struct ProviderTokenPerformance: Decodable, Equatable, Identifiable {
           providerId.range(of: "^[a-z0-9](?:[a-z0-9_-]{0,125}[a-z0-9])?\\z", options: .regularExpression) != nil
     else { throw CompanionFailure.incompatibleProtocol }
     if status == .available {
-      try requireTokenUsageKeys(decoder, ["providerId", "status", "inputTokens", "outputTokens", "totalTokens", "generationDurationMs"])
+      let metric: CodingKeys = container.contains(.generationDurationMs) ? .generationDurationMs : .requestDurationMs
+      try requireTokenUsageKeys(decoder, ["providerId", "status", "inputTokens", "outputTokens", "totalTokens", metric.rawValue])
       let input = try container.decode(Int.self, forKey: .inputTokens)
       let output = try container.decode(Int.self, forKey: .outputTokens)
       let total = try container.decode(Int.self, forKey: .totalTokens)
-      let duration = try container.decode(Int.self, forKey: .generationDurationMs)
+      let duration = try container.decode(Int.self, forKey: metric)
       guard [input, output, total].allSatisfy(isTokenUsageCount), total == input + output,
             duration > 0, duration <= 3_600_000
       else { throw CompanionFailure.incompatibleProtocol }
       counts = TokenUsageCounts(inputTokens: input, outputTokens: output, totalTokens: total)
-      generationDurationMs = duration
+      generationDurationMs = metric == .generationDurationMs ? duration : nil
+      requestDurationMs = metric == .requestDurationMs ? duration : nil
     } else {
       try requireTokenUsageKeys(decoder, ["providerId", "status"])
       counts = nil
       generationDurationMs = nil
+      requestDurationMs = nil
     }
   }
 }
@@ -200,10 +204,19 @@ public struct TokenPerformanceSnapshot: Decodable, Equatable {
   // Durable counts may predate this process or become unavailable after a
   // failed write. Never attach a volatile rate to a different latest count.
   public func outputTokensPerSecond(for provider: ProviderTokenUsage) -> Double? {
+    tokensPerSecond(for: provider, duration: \.generationDurationMs)
+  }
+
+  public func requestTokensPerSecond(for provider: ProviderTokenUsage) -> Double? {
+    tokensPerSecond(for: provider, duration: \.requestDurationMs)
+  }
+
+  private func tokensPerSecond(for provider: ProviderTokenUsage,
+                               duration durationKey: KeyPath<ProviderTokenPerformance, Int?>) -> Double? {
     guard status == .available, let latest = provider.last.counts,
           let measurement = providers.first(where: { $0.providerId == provider.providerId }),
           measurement.status == .available, measurement.counts == latest,
-          let duration = measurement.generationDurationMs
+          let duration = measurement[keyPath: durationKey]
     else { return nil }
     return Double(latest.outputTokens) * 1000 / Double(duration)
   }

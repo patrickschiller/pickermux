@@ -47,10 +47,14 @@ struct PickerMuxCompanionApp: App {
 
 @MainActor
 final class CompanionController: ObservableObject {
-  @Published var snapshot: CompanionSnapshot?
+  @Published var snapshot: CompanionSnapshot? {
+    didSet { updateOllamaLivePolling() }
+  }
   @Published var statusFailure: CompanionFailure?
   @Published var message = "Checking PickerMux…"
-  @Published var busy: CompanionAction?
+  @Published var busy: CompanionAction? {
+    didSet { updateOllamaLivePolling() }
+  }
   @Published var refreshQueued = false
   @Published var operationNotice: String?
   @Published var operationNoticeAction: CompanionAction?
@@ -60,9 +64,17 @@ final class CompanionController: ObservableObject {
   @Published var statusCheckNotice: String?
   @Published var lastStatusCheck: Date?
   @Published var preview: ConfigurationPreview?
+  @Published private(set) var localProviderSettings: LocalProviderSettings?
+  @Published private var localProviderUpgradeSnapshot: CompanionSnapshot?
+  @Published private(set) var isLoadingLocalProviders = false
+  @Published private(set) var localProviderLoadError: String?
   @Published var update: UpdateStatus?
   @Published var loginEnabled = SMAppService.mainApp.status == .enabled
-  @Published var removalState: CompanionRemovalState = .idle
+  @Published var removalState: CompanionRemovalState = .idle {
+    didSet { updateOllamaLivePolling() }
+  }
+  @Published private(set) var ollamaLiveProgress: OllamaLiveProgress?
+  @Published private(set) var showsOllamaThinking = false
   @Published var notificationsEnabled = UserDefaults.standard.bool(forKey: "statusNotifications")
   @Published var refreshOnClose = UserDefaults.standard.bool(forKey: "refreshOnClose") {
     didSet { UserDefaults.standard.set(refreshOnClose, forKey: "refreshOnClose") }
@@ -73,6 +85,10 @@ final class CompanionController: ObservableObject {
   private let lmStudioSetupConfirmation: (@MainActor (LMStudioSetupReview) async -> Bool)?
   private var backendUpgradePrompt = BackendUpgradePrompt()
   private var polling: Task<Void, Never>?
+  private var ollamaLivePolling: Task<Void, Never>?
+  private var menuVisible = false
+  private var ollamaLiveBackendIdentity: String?
+  private var hasOllamaLiveConnection = false
   private let operationQueue = CompanionOperationQueue()
   private var pendingManualChecks = 0
   private var configWindow: NSWindow?
@@ -109,6 +125,16 @@ final class CompanionController: ObservableObject {
 
   var backendUpgradeAvailable: Bool {
     companionBackendUpgradeAvailable(appVersion: appVersion, snapshot: snapshot)
+  }
+
+  var localProviderSnapshot: CompanionSnapshot? {
+    if snapshot?.supportsLocalProviderSetup == true { return snapshot }
+    return backendUpgradeAvailable ? localProviderUpgradeSnapshot ?? snapshot : snapshot
+  }
+
+  var localProviderStatusIdentity: String {
+    [snapshot?.version, snapshot?.desktop.status, snapshot?.managedConfig.status, snapshot?.accountCache.status,
+     snapshot?.state].compactMap { $0 }.joined(separator: ":")
   }
 
   var canReviewBackendUpgrade: Bool {
@@ -152,7 +178,72 @@ final class CompanionController: ObservableObject {
     }
   }
 
-  deinit { polling?.cancel() }
+  deinit {
+    polling?.cancel()
+    ollamaLivePolling?.cancel()
+  }
+
+  var displaysOllamaActivity: Bool {
+    ollamaLiveBackendIdentity != nil && (snapshot?.localProviderKind == .ollama || hasOllamaLiveConnection)
+  }
+
+  func setMenuVisible(_ visible: Bool) {
+    guard menuVisible != visible else { return }
+    menuVisible = visible
+    updateOllamaLivePolling()
+  }
+
+  func setOllamaThinkingShown(_ shown: Bool) {
+    guard shown != showsOllamaThinking,
+          !shown || (ollamaLiveBackendIdentity != nil && hasOllamaLiveConnection) else { return }
+    showsOllamaThinking = shown
+    if !shown { ollamaLiveProgress = nil }
+    ollamaLivePolling?.cancel()
+    updateOllamaLivePolling()
+  }
+
+  private var visibleOllamaBackendIdentity: String? {
+    guard menuVisible, activityAllowed, busy == nil, let snapshot, snapshot.supportsOllamaLive,
+          snapshot.state == "ready", snapshot.integration.status == "pickermux" else { return nil }
+    return [snapshot.version, snapshot.localProviderKind?.rawValue ?? ""].joined(separator: ":")
+  }
+
+  private func updateOllamaLivePolling() {
+    let backendIdentity = visibleOllamaBackendIdentity
+    if ollamaLiveBackendIdentity != backendIdentity {
+      ollamaLiveBackendIdentity = backendIdentity
+      hasOllamaLiveConnection = false
+      ollamaLivePolling?.cancel()
+      if ollamaLiveProgress != nil { ollamaLiveProgress = nil }
+      if showsOllamaThinking { showsOllamaThinking = false }
+    }
+    guard backendIdentity != nil, ollamaLivePolling == nil else { return }
+    ollamaLivePolling = Task { [weak self] in await self?.pollOllamaLive() }
+  }
+
+  private func pollOllamaLive() async {
+    var thinkingLeaseRequested = false
+    while !Task.isCancelled && visibleOllamaBackendIdentity != nil {
+      let showThinking = showsOllamaThinking
+      thinkingLeaseRequested = thinkingLeaseRequested || showThinking
+      let progress = try? await client.ollamaProgress(showThinking: showThinking)
+      guard !Task.isCancelled else { break }
+      if progress != nil {
+        hasOllamaLiveConnection = true
+        thinkingLeaseRequested = showThinking
+      }
+      if progress != nil || ollamaLiveProgress != nil { ollamaLiveProgress = progress }
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+    }
+    if thinkingLeaseRequested {
+      // Wait for the last enabled poll before revoking its short-lived lease.
+      // The new task can send the revocation even when the poll was cancelled.
+      let client = self.client
+      await Task { _ = try? await client.ollamaProgress(showThinking: false) }.value
+    }
+    ollamaLivePolling = nil
+    updateOllamaLivePolling()
+  }
 
   func refreshStatus(manual: Bool = false) async {
     let generation = removal.generation
@@ -203,7 +294,8 @@ final class CompanionController: ObservableObject {
       perform(.refresh)
     } else if removal.permitsActivity(generation), backendUpgradePrompt.reserveReview(
       appVersion: appVersion, snapshot: snapshot,
-      busy: busy != nil || !activityAllowed || confirmationWindow != nil || operationQueue.waitingCount > 0) {
+      busy: busy != nil || !activityAllowed || confirmationWindow != nil ||
+        configWindow?.isVisible == true || operationQueue.waitingCount > 0) {
       setIntegrationEnabled(true, reviewInstalledSetup: true, automaticallyOffered: true)
     }
   }
@@ -218,6 +310,102 @@ final class CompanionController: ObservableObject {
   func configAvailability(for action: CompanionAction) -> CompanionPresentation.ActionAvailability {
     CompanionPresentation.configActionAvailability(for: action, snapshot: snapshot, appVersion: appVersion,
       activityAllowed: activityAllowed, busy: busy)
+  }
+
+  func loadLocalProviderSettings() async {
+    guard activityAllowed, busy == nil, !isLoadingLocalProviders,
+          snapshot?.actions.contains(.localProviderSettings) == true ||
+            (backendUpgradeAvailable && integrationState.isEnabled) else { return }
+    let generation = removal.generation
+    isLoadingLocalProviders = true
+    localProviderLoadError = nil
+    let lease = await operationQueue.acquire(.status)
+    defer {
+      operationQueue.release(lease)
+      isLoadingLocalProviders = false
+    }
+    guard removal.permitsActivity(generation) else { return }
+    do {
+      let context = try await client.localProviderContext(appVersion: appVersion)
+      guard removal.permitsActivity(generation) else { return }
+      localProviderUpgradeSnapshot = context.snapshot.usesBundledBackend ? context.snapshot : nil
+      guard let result = context.settings else { return }
+      if result.ok, let settings = result.localProviderSettings {
+        localProviderSettings = settings
+      } else {
+        localProviderLoadError = companionActionFailureMessage(result.code)
+      }
+    } catch {
+      localProviderLoadError = failureMessage(error)
+    }
+  }
+
+  func useLocalProvider(_ profile: LocalProviderProfile) {
+    guard activityAllowed, busy == nil, profile.isValid,
+          localProviderSnapshot?.actions.contains(.localProviderPreview) == true,
+          localProviderSnapshot?.actions.contains(.localProviderApply) == true,
+          ["stopped", "closed"].contains(snapshot?.desktop.status ?? "") else { return }
+    let generation = removal.generation
+    busy = .localProviderPreview
+    operationNotice = nil
+    operationNoticeAction = .localProviderPreview
+    operationFailed = false
+    operationStartedAt = Date()
+    message = "Preparing \(profile.kind.title) setup…"
+    Task {
+      let lease = await operationQueue.acquire(.action)
+      guard removal.permitsActivity(generation) else { operationQueue.release(lease); return }
+      do {
+        let result = try await client.localProviderPreview(profile, appVersion: appVersion)
+        if !result.ok {
+          reportLocalProviderFailure(result.code)
+        } else if let review = result.localProviderPreview {
+          let endpoint = "http://127.0.0.1:\(profile.port)\(profile.kind.endpoint)"
+          let detail = profile.kind == .ollama
+            ? "\(profile.models?.count ?? 0) allowlisted Ollama model(s). Keep Ollama running. After setup, use More actions → Certify models… to check eligible models for Direct tools."
+            : "Loaded models will be discovered. Setup may send live certification prompts."
+          let upgrade = backendUpgradeAvailable && localProviderSnapshot?.usesBundledBackend == true
+            ? " This also updates the installed PickerMux backend." : ""
+          let recovery = localProviderSnapshot?.hasRetainedLocalProviderRecovery == true
+            ? " PickerMux will restore the paused integration and retain the original backup and your other Codex settings." : ""
+          let accepted = await confirmation(title: "Use \(profile.kind.title) in Codex?",
+            text: "\(endpoint)\n\n\(detail)\n\nPickerMux will update the model picker.\(upgrade)\(recovery) Keep Codex fully quit until setup finishes.",
+            button: "Use \(profile.kind.title)")
+          if accepted {
+            busy = .localProviderApply
+            operationNoticeAction = .localProviderApply
+            message = "Applying \(profile.kind.title) and updating the picker…"
+            let applied = try await client.applyLocalProvider(profile, previewToken: review.previewToken,
+              appVersion: appVersion)
+            if applied.ok {
+              operationNotice = "\(profile.kind.title) is configured. Reopen Codex to load its models."
+              if applied.certificationIncomplete {
+                operationNotice = "\(profile.kind.title) is configured. Certification is incomplete. Use Certify models to retry when Codex is closed."
+              }
+            } else {
+              reportLocalProviderFailure(applied.code)
+            }
+          } else {
+            operationNotice = "Provider setup cancelled."
+          }
+        }
+      } catch {
+        operationFailed = true
+        operationNotice = failureMessage(error)
+      }
+      busy = nil
+      operationStartedAt = nil
+      operationQueue.release(lease)
+      await refreshStatus()
+      await loadLocalProviderSettings()
+    }
+  }
+
+  private func reportLocalProviderFailure(_ code: String) {
+    operationFailed = true
+    operationNotice = ["PREVIEW_STALE", "CONFIGURATION_CONFLICT"].contains(code)
+      ? "The provider settings or integration changed. Check status and review again."
+      : companionActionFailureMessage(code)
   }
 
   func enableLMStudioModels() {
@@ -328,7 +516,8 @@ final class CompanionController: ObservableObject {
 
   func perform(_ action: CompanionAction) {
     if action == .uninstall { removeCompletely(); return }
-    guard ![.uninstallPreview, .update, .lmStudioDefaultPreview, .lmStudioDefaultApply].contains(action) else { return }
+    guard ![.uninstallPreview, .update, .lmStudioDefaultPreview, .lmStudioDefaultApply,
+      .localProviderSettings, .localProviderPreview, .localProviderApply].contains(action) else { return }
     if action == .configurationApply { setIntegrationEnabled(true); return }
     if action == .integrationDeactivate { setIntegrationEnabled(false); return }
     guard canRun(action) else { return }
@@ -719,6 +908,10 @@ enum CompanionPresentation {
     return snapshot.tokenPerformance?.outputTokensPerSecond(for: provider)
   }
 
+  static func requestSpeed(for provider: ProviderTokenUsage, in snapshot: CompanionSnapshot) -> Double? {
+    snapshot.tokenPerformance?.requestTokensPerSecond(for: provider)
+  }
+
   static func progressTitle(for action: CompanionAction) -> String {
     action.label.hasSuffix("…") ? action.label : "\(action.label)…"
   }
@@ -726,7 +919,7 @@ enum CompanionPresentation {
   static func showsMainFeedback(for action: CompanionAction?) -> Bool {
     guard let action else { return true }
     return ![.updateCheck, .update, .diagnose, .fullRefresh, .usageReset,
-      .lmStudioDefaultPreview, .lmStudioDefaultApply].contains(action)
+      .lmStudioDefaultPreview, .lmStudioDefaultApply, .localProviderSettings, .localProviderPreview, .localProviderApply].contains(action)
   }
 
   static func actionFailureMessage(for action: CompanionAction, code: String) -> String {
@@ -898,6 +1091,7 @@ struct CompanionPanel: View {
         .padding(.vertical, 4)
       }
     }
+    .background(CompanionMenuVisibility(onChange: controller.setMenuVisible))
   }
 
   private var content: some View {
@@ -953,7 +1147,9 @@ struct CompanionPanel: View {
         if let notice = CompanionPresentation.compactProviderNotice(for: controller.snapshot) {
           VStack(alignment: .leading, spacing: 4) {
             Text(notice).font(MenuTypography.body.weight(.semibold))
-            Text("Open Config to enable LM Studio models in the Codex model picker.")
+            Text(controller.snapshot?.supportsLocalProviderSetup == true
+                 ? "Open Config to add models from LM Studio or Ollama."
+                 : "Open Config to enable LM Studio models in the Codex model picker.")
               .font(MenuTypography.metadata).foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
             Button("Open Config…") { controller.showConfig() }
@@ -961,6 +1157,22 @@ struct CompanionPanel: View {
           }
           .padding(.horizontal, 14)
           .padding(.vertical, 6)
+        }
+        if controller.snapshot?.supportsLocalProviderSetup == true &&
+          controller.snapshot?.installation.status == "not-installed" {
+          Button(controller.snapshot?.hasRetainedLocalProviderRecovery == true
+            ? "Restore local provider…" : "Choose local provider…") { controller.showConfig() }
+            .buttonStyle(.link)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 6)
+            .disabled(!controller.activityAllowed || controller.busy != nil)
+        }
+        if controller.displaysOllamaActivity {
+          OllamaActivityView(progress: controller.ollamaLiveProgress, showsThinking: Binding(
+            get: { controller.showsOllamaThinking },
+            set: { controller.setOllamaThinkingShown($0) }))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
         }
         if let snapshot = controller.snapshot {
           TokenUsageView(snapshot: snapshot)
@@ -1032,89 +1244,53 @@ struct CompanionPanel: View {
 
 }
 
-struct TokenUsageView: View {
-  let snapshot: CompanionSnapshot
+// AppKit can hide the menu window without removing the SwiftUI content.
+private struct CompanionMenuVisibility: NSViewRepresentable {
+  let onChange: (Bool) -> Void
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Text("Token usage").font(MenuTypography.metadata).foregroundStyle(.secondary)
-      if let usage = snapshot.tokenUsage {
-        let visibleProviders = CompanionPresentation.visibleTokenProviders(usage.providers)
-        if usage.status == .unavailable {
-          Text("Token usage is unavailable. Check the bridge status.")
-            .font(MenuTypography.metadata).foregroundStyle(.secondary)
-        } else if visibleProviders.isEmpty {
-          Text("No model requests yet.")
-            .font(MenuTypography.metadata).foregroundStyle(.secondary)
-        } else {
-          ForEach(visibleProviders) { provider in
-            VStack(alignment: .leading, spacing: 6) {
-              Text(provider.providerId == "lmstudio" ? "LM Studio" : provider.providerId)
-                .font(MenuTypography.label)
-                .lineLimit(1).truncationMode(.middle)
-              tokenSummary("Last model request", counts: provider.last.counts)
-              if let rate = CompanionPresentation.outputSpeed(for: provider, in: snapshot) {
-                outputSpeed(rate)
-              }
-              tokenSummary(usage.isPersistent ? "Since reset" : "Since bridge start", counts: provider.displayTotals)
-              if let note = provider.missingUsageMessage {
-                Text(note).font(MenuTypography.metadata).foregroundStyle(.secondary)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
-              if provider.totals == nil && provider.requests > provider.unavailableRequests {
-                Text("The accumulated counts exceeded the supported limit and are unavailable.")
-                  .font(MenuTypography.metadata).foregroundStyle(.secondary)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
-            }
-            .padding(.top, provider.id == visibleProviders.first?.id ? 0 : 6)
-          }
-        }
-        Text(usage.isPersistent ? "Saved across restarts. Reset in Config." : "Counts reset when the bridge restarts.")
-          .font(MenuTypography.metadata).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      } else {
-        Text("Token usage is unavailable. Update the installed PickerMux backend to enable it.")
-          .font(MenuTypography.metadata).foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+  func makeNSView(context: Context) -> Observer {
+    let view = Observer(frame: .zero)
+    view.onChange = onChange
+    return view
+  }
+
+  func updateNSView(_ view: Observer, context: Context) {
+    view.onChange = onChange
+  }
+
+  static func dismantleNSView(_ view: Observer, coordinator: ()) {
+    NotificationCenter.default.removeObserver(view)
+    let onChange = view.onChange
+    view.onChange = nil
+    DispatchQueue.main.async { onChange?(false) }
+  }
+
+  final class Observer: NSView {
+    var onChange: ((Bool) -> Void)?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      let notifications = NotificationCenter.default
+      notifications.removeObserver(self)
+      if let window {
+        notifications.addObserver(self, selector: #selector(visibilityChanged),
+          name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        notifications.addObserver(self, selector: #selector(windowWillClose),
+          name: NSWindow.willCloseNotification, object: window)
+      }
+      visibilityChanged()
+    }
+
+    @objc private func windowWillClose() {
+      onChange?(false)
+    }
+
+    @objc private func visibilityChanged() {
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        onChange?(window?.isVisible == true && window?.occlusionState.contains(.visible) == true)
       }
     }
-  }
-
-  private func tokenSummary(_ title: String, counts: TokenUsageCounts?) -> some View {
-    VStack(alignment: .leading, spacing: 2) {
-      Text(title).font(MenuTypography.metadata).foregroundStyle(.secondary)
-      tokenRow("Input", counts?.inputTokens)
-      tokenRow("Output", counts?.outputTokens)
-      tokenRow("Total", counts?.totalTokens).fontWeight(.semibold)
-    }
-  }
-
-  private func outputSpeed(_ rate: Double) -> some View {
-    HStack {
-      Text(CompanionPresentation.outputSpeedLabel).foregroundStyle(.secondary)
-      Spacer(minLength: 16)
-      Text("\(rate.formatted(.number.precision(.fractionLength(1)))) tokens/s")
-        .monospacedDigit()
-        .lineLimit(1).minimumScaleFactor(0.8)
-    }
-    .font(Font.system(size: 12))
-    .help(CompanionPresentation.outputSpeedHelp)
-  }
-
-  private func tokenRow(_ label: String, _ count: Int?) -> some View {
-    HStack {
-      Text(label).foregroundStyle(label == "Total" ? .primary : .secondary)
-      Spacer(minLength: 16)
-      tokenCount(count)
-    }
-    .font(Font.system(size: 12))
-  }
-
-  private func tokenCount(_ count: Int?) -> some View {
-    Text(count.map { $0.formatted(.number) } ?? "Unavailable")
-      .monospacedDigit()
-      .lineLimit(1).minimumScaleFactor(0.8)
   }
 }
 
@@ -1146,12 +1322,13 @@ private struct CompanionConfig: View {
   @ObservedObject var controller: CompanionController
 
   var body: some View {
-    CompanionConfigViewport(height: controller.removalState.backendRemoved ? 360 : 640) {
+    CompanionConfigViewport(height: controller.removalState.backendRemoved ? 360 : 675) {
       VStack(alignment: .leading, spacing: 16) {
         Text(CompanionPresentation.configHeading).font(.title2.weight(.semibold))
         if controller.removalState.backendRemoved {
           RemovalCompletionView(controller: controller)
         } else {
+          LocalProviderConfigView(controller: controller)
           GroupBox("Installation") {
             VStack(alignment: .leading, spacing: 10) {
               let fullRefreshAvailability = controller.configAvailability(for: .fullRefresh)
@@ -1214,44 +1391,36 @@ private struct CompanionConfig: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
           }
-          GroupBox("Models") {
-            VStack(alignment: .leading, spacing: 8) {
-              let providerStatus = controller.snapshot?.providerConfiguration?.status
-              let setupAvailability = CompanionPresentation.providerSetupAvailability(
-                snapshot: controller.snapshot, appVersion: controller.appVersion,
-                activityAllowed: controller.activityAllowed, busy: controller.busy)
-              if providerStatus == .nativeOnly {
+          if controller.localProviderSnapshot?.supportsLocalProviderSetup != true,
+             controller.snapshot?.providerConfiguration?.status == .nativeOnly {
+            GroupBox("LM Studio (legacy backend)") {
+              VStack(alignment: .leading, spacing: 8) {
+                let setupAvailability = CompanionPresentation.providerSetupAvailability(
+                  snapshot: controller.snapshot, appVersion: controller.appVersion,
+                  activityAllowed: controller.activityAllowed, busy: controller.busy)
                 Text(CompanionPresentation.nativeOnlyModelsGuidance)
                   .fixedSize(horizontal: false, vertical: true)
-              } else if providerStatus == .external {
-                Text("External provider configuration is already installed. PickerMux will not replace it. Models remain available in the Codex model picker.")
-                  .fixedSize(horizontal: false, vertical: true)
-              } else {
-                Text("Models appear in the Codex model picker after PickerMux verifies an installed provider configuration.")
-                  .fixedSize(horizontal: false, vertical: true)
-              }
-              if providerStatus != .external {
                 Button(controller.busy == .lmStudioDefaultPreview ? "Reviewing LM Studio setup…" :
                   controller.busy == .lmStudioDefaultApply ? "Enabling LM Studio models…" :
                   CompanionPresentation.providerSetupButtonTitle) {
                     controller.enableLMStudioModels()
                   }
                   .disabled(!setupAvailability.isEnabled)
+                if let reason = setupAvailability.disabledReason {
+                  Text(reason).font(CompanionTypography.progress).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if controller.busy.map({ [.lmStudioDefaultPreview, .lmStudioDefaultApply].contains($0) }) == true {
+                  OperationProgress(controller: controller)
+                }
+                if let notice = controller.operationNotice,
+                   controller.operationNoticeAction.map({ [.lmStudioDefaultPreview, .lmStudioDefaultApply].contains($0) }) == true {
+                  Text(notice).foregroundStyle(controller.operationFailed ? .red : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
               }
-              if providerStatus != .external, let reason = setupAvailability.disabledReason {
-                Text(reason).font(CompanionTypography.progress).foregroundStyle(.secondary)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
-              if controller.busy.map({ [.lmStudioDefaultPreview, .lmStudioDefaultApply].contains($0) }) == true {
-                OperationProgress(controller: controller)
-              }
-              if let notice = controller.operationNotice,
-                 controller.operationNoticeAction.map({ [.lmStudioDefaultPreview, .lmStudioDefaultApply].contains($0) }) == true {
-                Text(notice).foregroundStyle(controller.operationFailed ? .red : .primary)
-                  .fixedSize(horizontal: false, vertical: true)
-              }
+              .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
           }
           GroupBox("Token usage") {
             VStack(alignment: .leading, spacing: 8) {
@@ -1421,8 +1590,8 @@ private struct CompanionHelp: View {
       if let failure = controller.statusFailure {
         Text(failure.message).font(CompanionTypography.body)
       }
-      Text("PickerMux adds models from configured providers using the OpenAI Responses API alongside native Codex models. Turn on Use PickerMux in Codex to install and activate automatically. Turn it off, then fully quit and reopen Codex to load its native picker without PickerMux models. Configuration and certifications are retained for reactivation. Use Remove PickerMux completely in Config for full removal.")
-      Text("Fully quit Codex with Command-Q and keep the configured provider and its models available during setup. New installations use LM Studio by default. Setup may send live certification test prompts.")
+      Text("In Config → Local provider, choose LM Studio or Ollama. LM Studio uses /v1/responses. Ollama uses /api/chat and can run with the command ollama serve. Fully quit Codex with Command-Q and keep the selected server and models available during setup.")
+      Text("Turn off Use PickerMux in Codex to return to the native picker, then reopen Codex. Your settings and certifications are saved for later. Use Remove PickerMux completely in Config to uninstall.")
       Text("Requires Node.js 22.15 or newer at /opt/homebrew/bin/node, /usr/local/bin/node or /usr/bin/node. A runtime available only through a shell profile cannot be used.")
         .font(CompanionTypography.body).foregroundStyle(.secondary)
       HStack {

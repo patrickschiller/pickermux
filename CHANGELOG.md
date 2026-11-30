@@ -12,7 +12,120 @@ published as GitHub Releases.
 The 0.23.x and 0.24.x entries are local milestones included in the public
 0.30.0 release; they were not published separately.
 
+The entries from 0.42.0 through 0.52.0 are local milestones included in the
+public 0.52.1 release.
+
 ## [Unreleased]
+
+## [0.52.1] - 2026-11-30
+
+The first public release with local Ollama support includes the native
+`/api/chat` adapter, separate LM Studio and Ollama presets, model-specific
+reasoning settings, Direct tool certification, and the Ollama live activity
+panel with token counts, generation speed, and optional thinking text.
+
+### Fixed
+
+- Guide certified Ollama models to return one tool call at a time and wait for
+  Codex to supply its result before requesting another.
+- Report specific errors for multiple, unadvertised, invalid, or truncated
+  tool calls and for an incomplete Ollama stream. Existing matching Direct
+  receipts remain usable.
+
+## 0.52.0 - 2026-11-30
+
+### Added
+
+- See the current Ollama request’s phase, elapsed time, and approximate output
+  count and rate in **Ollama activity**. **Token usage** shows Ollama’s reported
+  counts and generation speed after the request finishes.
+- Turn on **Show thinking** in the open menu to see the thinking text Ollama
+  supplies. PickerMux clears the bounded view when the request ends or the
+  menu closes and keeps thinking text out of saved usage and diagnostics.
+
+## 0.51.1 - 2026-11-30
+
+### Fixed
+
+- Accept larger Codex function inventories on certified Ollama routes
+  within the existing request-size bounds. Function validation still
+  applies.
+- Accept valid Codex `request_country` metadata and omit it from Ollama
+  requests. Clarify that `OLLAMA_REQUEST_UNSUPPORTED` describes a rejected
+  request. Matching tool certifications remain valid.
+
+## 0.51.0 - 2026-11-30
+
+### Added
+
+- Certify eligible local models from Ollama 0.40.18 or newer for Direct
+  tools in Codex. Use **Certify models…** or certify an exact model slug
+  from the CLI. Ollama setup and provider switching leave certification to
+  this explicit step.
+- Bind Ollama tool requests to the tested model digest, server version,
+  endpoint, context, reasoning profile, and Codex version. Codex runs and
+  approves the requested tools. Ollama handles tool calls through native
+  `/api/chat`.
+
+## 0.50.3 - 2026-11-30
+
+### Fixed
+
+- Let an Ollama text chat continue when Codex Desktop adds its open or
+  selected Page context on a later turn. PickerMux drops the recognized
+  Page records before routing to Ollama and continues to reject actual
+  tool history and forced tool choices.
+
+## 0.50.2 - 2026-11-28
+
+### Added
+
+- Let Codex select the reasoning options reported by each allowlisted Ollama
+  model. Named levels go to `/api/chat` as their Ollama values. For a model
+  with an on/off control, **High** means **Thinking on (Ollama)**. The route
+  continues to support text chat.
+
+### Changed
+
+- Report fixed diagnostic codes for Ollama generation failures and tool
+  output on a text-only route, including responses that begin with HTTP 200.
+
+## 0.50.1 - 2026-11-28
+
+### Fixed
+
+- Let **Config → Local provider** recover an eligible paused setup and switch
+  directly to the selected preset when the inert historical provider table and
+  installed CLI distribution are missing. The review verifies retained
+  ownership, preserves unrelated Codex settings and the original restoration
+  backup, and can adopt a verified canonical launcher left by PickerMux.
+
+## 0.50.0 - 2026-11-28
+
+### Added
+
+- Choose the LM Studio or Ollama local provider preset from PickerMux’s
+  Config window. Review and confirm the change with Codex fully closed.
+- Use allowlisted Ollama models from Ollama Desktop or the command-line
+  server through the native `/api/chat` endpoint. The Ollama route supports
+  text chat.
+
+### Changed
+
+- Show input and output token proportions alongside exact counts for the
+  latest request and accumulated usage. Display measured Ollama generation
+  speed and LM Studio’s whole-request rate in output tokens per second.
+
+## 0.42.0 - 2026-11-28
+
+Development build for local setup.
+
+### Added
+
+- Route allowlisted local Ollama Desktop models through Ollama’s native
+  `/api/chat` endpoint for text chat. Retain provider-reported input and
+  output token totals and show output tokens per second from Ollama’s
+  reported generation duration.
 
 ## [0.41.2] - 2026-11-25
 
@@ -1224,7 +1337,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.52.1...HEAD
+[0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1
 [0.41.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.0

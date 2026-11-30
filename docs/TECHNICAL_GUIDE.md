@@ -10,14 +10,15 @@ endorsed by, or supported by OpenAI, Codex, or LM Studio.
 
 ## Providers and requirements
 
-PickerMux connects Codex Desktop to external providers through the Responses
-API. Native account models and external models share the picker, with separate
-routing and credentials.
+Codex Desktop uses the Responses API to connect to PickerMux. Native account
+models and external models share the picker, with separate routing and
+credentials. Dedicated adapters translate supported provider APIs.
 
 | Provider kind | Model discovery | Capabilities |
 | --- | --- | --- |
 | `lmstudio-responses` | Loaded LLMs with measured metadata, or an explicit allowlist. | Responses routing, model-bound tools, and LM Studio-specific adapters. |
 | `openai-responses` | Explicit allowlist verified against the provider's `/models` response. | Responses routing and model-bound tools for compatible local or remote providers. |
+| `ollama-chat` | Allowlisted local model tags verified through Ollama’s native API. | Text and certified Direct tools over `/api/chat`, model-reported reasoning choices, token counts, and measured output speed. |
 | `mlx-chat-completions` | Explicit immutable profiles on Apple-silicon loopback. | Experimental text and reviewed model-bound function tools; no reasoning, media, or compaction. |
 
 Responses providers must implement the required Responses contract, including applicable
@@ -25,20 +26,24 @@ streaming and tool roundtrips. Supporting `/v1/chat/completions` alone is not
 sufficient. Loaded-model discovery, Efficient Fidelity, and the local
 context-compaction adapter are specific to LM Studio.
 
-The companion's first-install default is LM Studio at
-`http://127.0.0.1:1234/v1`. For another provider, activate a custom configuration
-through the CLI first; subsequent app actions reuse that installed configuration.
-There is no provider or credential editor in the current GUI. See
-[supported provider kinds](CONFIGURATION.md#supported-provider-kinds) and
+The companion’s first-install default is LM Studio at
+`http://127.0.0.1:1234/v1`. The Config window can set up or switch the LM
+Studio and Ollama presets. Use the CLI for custom, credentialed, and
+multi-provider configurations. Subsequent app actions reuse the installed
+configuration. [Local provider presets](CONFIGURATION.md#local-provider-presets),
 [authenticated Responses providers](CONFIGURATION.md#authenticated-responses-compatible-provider).
 
 For a first custom-provider setup after copying the app, invoke its bundled
-CLI with a reviewed configuration file, rather than enabling the LM Studio
-default first. Keep Codex fully quit; setup may send certification prompts:
+CLI with a reviewed configuration file. Keep Codex fully quit. Setup may
+send certification prompts to eligible models.
 
 ```bash
 node /Applications/PickerMux.app/Contents/Resources/Backend/bin/pickermux.mjs setup --config /path/to/provider-config.json
 ```
+
+Ollama serves the same local HTTP API from its desktop app or `ollama serve`.
+For CLI setup, use the
+[custom Ollama configuration example](CONFIGURATION.md#custom-ollama-configuration).
 
 With LM Link, retain the local LM Studio endpoint: LM Studio forwards inference
 to the linked device internally. See
@@ -185,10 +190,9 @@ errors retain the last known good catalog. A Codex version mismatch stops
 refresh before provider discovery or credential lookup and retains existing
 catalog and account-cache files.
 
-The compact menu keeps general token analysis, **Refresh picker**, and **Open
-Codex** visible. Provider ID `lmstudio` is labelled **LM Studio**; provider ID
-`kolibri` is omitted from all visible usage/performance rows while its bounded
-backend telemetry and durable usage data remain intact. Config contains **Check
+The compact menu keeps token usage, **Refresh picker**, and **Open Codex**
+visible. Usage cards visualize the input and output proportions for each
+provider’s latest request and its accumulated counts. Config contains **Check
 status**, **Check installation**, **Installation details**, and **Full
 refresh…**, as well as login startup, notifications, refresh after Codex fully
 closes, token reset, and update checks. Full refresh and token reset remain
@@ -196,8 +200,8 @@ visible when unavailable and explain why they are disabled. One divider appears
 above the Config/Help/Quit footer group; those three rows have no dividers
 between them. Setup and installed-backend update recovery also stay in Config;
 the compact menu does not duplicate them as completion prompts. **Output
-speed** is shown only for a validated provider-specific latest-request
-measurement, never an inferred generic rate. Automatic refresh and
+speed** and **Request rate** use validated measurements of the same provider’s
+latest request. Automatic refresh and
 notifications are off by default. Automatic refresh never repairs
 mismatches, certifies models, updates software, or quits Codex. A status check
 inspects installation state; it does not retry setup or prove the model server
@@ -253,11 +257,17 @@ valid, the model retains Direct fidelity. Missing or stale base evidence means
 text-only operation or quarantine pending recovery. No provider-wide switch
 bypasses certification.
 
-Setup certifies models missing a valid base receipt. To retest manually, use
-**Certify models…** in the app or:
+Setup certifies eligible models with automatic certification and missing or
+stale base receipts. Ollama begins its Direct probes through **Certify
+models…** or the CLI command below, after fully quitting Codex. It requires
+Ollama 0.40.18 or newer and an eligible locally installed model.
+[Ollama certification setup](CONFIGURATION.md#ollama-tool-certification).
+
+Use **Certify models…** in the app or run the CLI for a specific target.
 
 ```bash
 pickermux certify --model lmstudio/example-model
+pickermux certify --model 'ollama/MODEL:TAG'
 pickermux certify --all
 ```
 
@@ -524,7 +534,7 @@ and [native-provider recovery](TROUBLESHOOTING.md#reconnecting-in-an-old-chat-af
 flowchart LR
     C[Codex Desktop] --> B[Private loopback bridge]
     B -->|exact native slug| N[Native Codex backend]
-    B -->|namespaced external slug| E[Configured Responses provider]
+    B -->|namespaced external slug| E[Configured external provider]
     D[Measured metadata and certification] --> K[Mixed catalog]
     K -. loaded at startup .-> C
 ```
@@ -582,7 +592,8 @@ replace `pickermux` with `./bin/pickermux.mjs`.
 
 - macOS only; the companion requires macOS 13+.
 - Catalog changes require a full Codex restart, with no supported live reload.
-- Provider compatibility requires the reviewed Responses contract.
+- Provider compatibility follows the contract of its
+  [configured adapter](CONFIGURATION.md#supported-provider-kinds).
 - Quality, tool decisions, and latency depend on model, context, quantization,
   hardware, and provider configuration; certification does not guarantee every
   task outcome.

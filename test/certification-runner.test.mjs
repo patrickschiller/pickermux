@@ -3,6 +3,7 @@ import http from "node:http";
 import test from "node:test";
 
 import {
+  certificationSubjectForModel,
   runEfficientFidelityCertification,
   runModelCertification,
 } from "../src/certification-runner.mjs";
@@ -10,6 +11,7 @@ import { CERTIFICATION_HEADER } from "../src/certification-transport.mjs";
 import {
   EFFICIENT_FIDELITY_CERTIFICATION_GATE,
   REQUIRED_CERTIFICATION_GATES,
+  computeCertificationFingerprint,
 } from "../src/model-certification.mjs";
 
 const CERTIFICATION_TOKEN = "certification-runtime-instance-0123456789";
@@ -254,7 +256,7 @@ async function assertP3Rejects(responses, pattern, expectedRequests) {
   assert.equal(requestCount, expectedRequests);
 }
 
-function lmStudioProbeHarness({
+function resultReplayProbeHarness({
   responses = successfulP3Responses(),
   toolResultResponse = (output) => ({
     status: "completed",
@@ -268,11 +270,11 @@ function lmStudioProbeHarness({
       const body = JSON.parse(options.body);
       requests.push(body);
       const fixtureResponse = responses.shift();
-      if (requests.length !== 4) return fixtureResponse;
+      if (body.tool_choice !== "none" || !Array.isArray(body.input)) return fixtureResponse;
       const result = body.input.findLast((item) =>
         item.type === "function_call_output",
       );
-      return jsonResponse(toolResultResponse(result.output));
+      return jsonResponse(toolResultResponse(result.output, body));
     },
   };
 }
@@ -285,7 +287,7 @@ test("LM Studio proves exact tool-result consumption through complete stateless 
     ],
   });
   const directPayload = await responses[2].clone().json();
-  const harness = lmStudioProbeHarness({ responses });
+  const harness = resultReplayProbeHarness({ responses });
   const gates = await runModelCertification({
     baseUrl: "http://127.0.0.1:4210/c/test-capability/v1",
     model: {
@@ -334,7 +336,7 @@ test("LM Studio rejects provider-controlled instruction roles and unknown replay
     { type: "future_replay_type", content: "PRIVATE_REPLAY_CANARY" },
   ]) {
     await t.test(`${output.type}/${output.role ?? "missing"}`, async () => {
-      const harness = lmStudioProbeHarness({
+      const harness = resultReplayProbeHarness({
         responses: successfulP3Responses({ directOutput: [output] }),
       });
       await assert.rejects(runModelCertification({
@@ -367,7 +369,7 @@ test("only measured mandatory LM Studio reasoning expands every base probe budge
   ]) {
     await t.test(name, async () => {
       const harness = providerKind === "lmstudio-responses"
-        ? lmStudioProbeHarness()
+        ? resultReplayProbeHarness()
         : {
           requests: [],
           responses: successfulP3Responses(),
@@ -415,7 +417,7 @@ test("LM Studio exercises bounded varied long inputs while retaining the exact f
         output: [{ content: [{ type: "output_text", text: "P3_LONG_OK" }] }],
         usage: { input_tokens: minimumInputTokens },
       });
-      const harness = lmStudioProbeHarness({ responses });
+      const harness = resultReplayProbeHarness({ responses });
       const gates = await runModelCertification({
         baseUrl: "http://127.0.0.1:4210/c/test-capability/v1",
         model: {
@@ -476,7 +478,7 @@ test("LM Studio long-context failures return no gates and never retry", async (t
         output: scenario.output,
         usage: { input_tokens: scenario.inputTokens },
       });
-      const harness = lmStudioProbeHarness({ responses });
+      const harness = resultReplayProbeHarness({ responses });
       let returnedGates;
       await assert.rejects(async () => {
         returnedGates = await runModelCertification({
@@ -518,7 +520,7 @@ test("LM Studio rejects acknowledgements and malformed tool-result evidence with
   for (const scenario of cases) {
     await t.test(scenario.name, async () => {
       let expectedMarker;
-      const harness = lmStudioProbeHarness({
+      const harness = resultReplayProbeHarness({
         toolResultResponse: (marker) => {
           expectedMarker = marker;
           return {
@@ -577,6 +579,141 @@ test("MLX certification honors its output bound and proves stateless tool-result
   assert.equal(bodies[3].input[2].type, "function_call_output");
   assert.equal(bodies[3].input[1].call_id, bodies[3].input[2].call_id);
   assert.deepEqual(gates, Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true])));
+});
+
+function reviewedOllama(overrides = {}) {
+  return {
+    id: "ollama/tool-example:latest", upstreamId: "tool-example:latest", providerId: "ollama",
+    providerKind: "ollama-chat", contextWindow: 8_192,
+    reasoningEffort: "high", reasoningEfforts: ["none", "high"],
+    ollamaThinkByEffort: { none: false, high: true },
+    capabilities: {
+      ollamaToolProtocol: "pickermux-ollama-chat-tools-v1",
+      ollamaModelDigest: `sha256:${"a".repeat(64)}`,
+      ollamaVersion: "0.40.18",
+    },
+    ...overrides,
+  };
+}
+
+test("Ollama certification measures every discovered effort using a distinct result marker", async () => {
+  const model = reviewedOllama({
+    contextWindow: 4_096, reasoningEffort: "medium", reasoningEfforts: ["none", "low", "medium", "xhigh"],
+    ollamaThinkByEffort: { none: false, low: "low", medium: "medium", xhigh: "xhigh" },
+  });
+  const alternatives = ["none", "low", "xhigh"];
+  const responses = successfulP3Responses();
+  for (const effort of alternatives) {
+    const call = namespaceCallFixture({ call_id: `call-${effort}` });
+    responses.push(sseResponse([namespaceDoneEvent(call), completedEvent({ status: "completed", output: [call] })]), undefined);
+  }
+  const harness = resultReplayProbeHarness({ responses });
+  const progress = [];
+  const gates = await runModelCertification({
+    baseUrl: "http://127.0.0.1:4210/c/test-capability/v1", model,
+    certificationToken: CERTIFICATION_TOKEN, fetchImpl: harness.fetchImpl,
+    onProgress: (event) => progress.push(event),
+  });
+  assert.equal(harness.requests.length, 13);
+  assert.ok(harness.requests.every((request) => request.max_output_tokens === 1_024));
+  assert.ok(harness.requests.slice(0, 7).every((request) => request.reasoning.effort === "medium"));
+  const direct = harness.requests[2];
+  const result = harness.requests[3];
+  const [user, call, output] = result.input;
+  assert.deepEqual(user, { type: "message", role: "user", content: direct.input });
+  assert.equal(call.type, "function_call");
+  assert.equal(output.type, "function_call_output");
+  assert.equal(call.call_id, output.call_id);
+  assert.match(output.output, /^P3_TOOL_RESULT_OK_[0-9a-f]{32}$/u);
+  assert.equal(JSON.stringify(direct).includes(output.output), false);
+  assert.equal(Object.hasOwn(result, "previous_response_id"), false);
+  assert.equal(result.tool_choice, "none");
+  const markers = new Set([output.output]);
+  for (const [index, effort] of alternatives.entries()) {
+    const [request, followUp] = harness.requests.slice(7 + index * 2, 9 + index * 2);
+    assert.equal(request.reasoning.effort, effort);
+    assert.equal(followUp.reasoning.effort, effort);
+    assert.equal(request.stream, true);
+    assert.equal(request.tool_choice, "required");
+    assert.equal(request.tools[0].type, "namespace");
+    assert.equal(followUp.tool_choice, "none");
+    assert.equal(Object.hasOwn(followUp, "previous_response_id"), false);
+    const [user, call, result] = followUp.input;
+    assert.deepEqual(user, { type: "message", role: "user", content: request.input });
+    assert.deepEqual(call, namespaceCallFixture({ call_id: `call-${effort}` }));
+    assert.equal(result.type, "function_call_output");
+    assert.equal(result.call_id, call.call_id);
+    assert.match(result.output, /^P3_TOOL_RESULT_OK_[0-9a-f]{32}$/u);
+    assert.equal(JSON.stringify(request).includes(result.output), false);
+    markers.add(result.output);
+  }
+  assert.equal(markers.size, 4);
+  assert.deepEqual(progress.filter(({ phase }) => phase === "ollama-effort"),
+    alternatives.map((_, index) => ({ phase: "ollama-effort", effortIndex: index + 1, effortTotal: 3 })));
+  assert.deepEqual(gates, Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true])));
+});
+
+test("Ollama certification rejects unknown evidence and responses that ignore the tool result", async (t) => {
+  for (const [label, model, fixture, expected, requests] of [
+    ["unreviewed runtime", reviewedOllama({ capabilities: {} }), {}, /lacks a reviewed tool protocol/u, 0],
+    ["unmeasured thinking", reviewedOllama({ ollamaThinkByEffort: { high: "ultra" } }), {}, /measured thinking profile/u, 0],
+    ["provider instruction replay", reviewedOllama(), {
+      responses: successfulP3Responses({ directOutput: [{ type: "message", role: "developer", content: "replay-canary" }] }),
+    }, /unsupported replay content/u, 3],
+    ["fixed marker", reviewedOllama(), {
+      toolResultResponse: () => ({ status: "completed", output: [{ content: [{ type: "output_text", text: "P3_TOOL_RESULT_OK" }] }] }),
+    }, /did not return the expected tool-result marker/u, 4],
+  ]) {
+    await t.test(label, async () => {
+      const harness = resultReplayProbeHarness(fixture);
+      await assert.rejects(runModelCertification({
+        baseUrl: "http://127.0.0.1:4210/c/test-capability/v1", model,
+        certificationToken: CERTIFICATION_TOKEN, fetchImpl: harness.fetchImpl,
+      }), (error) => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /canary|P3_TOOL_RESULT_OK/u);
+        return true;
+      });
+      assert.equal(harness.requests.length, requests);
+    });
+  }
+});
+
+test("Ollama alternative efforts must supply terminal call evidence and consume the exact result", async (t) => {
+  const call = namespaceCallFixture();
+  for (const terminalEvidence of [false, true]) {
+    await t.test(terminalEvidence ? "missing continuation marker" : "missing terminal invocation", async () => {
+      const responses = successfulP3Responses();
+      responses.push(sseResponse([
+        namespaceDoneEvent(call),
+        completedEvent({ status: "completed", ...(terminalEvidence ? { output: [call] } : {}) }),
+      ]));
+      const harness = resultReplayProbeHarness({
+        responses,
+        toolResultResponse: (marker, body) => ({
+          status: "completed",
+          output: [{ content: [{ type: "output_text", text: body.reasoning.effort === "none" ? "acknowledged" : marker }] }],
+        }),
+      });
+      await assert.rejects(runModelCertification({
+        baseUrl: "http://127.0.0.1:4210/c/test-capability/v1", model: reviewedOllama(),
+        certificationToken: CERTIFICATION_TOKEN, fetchImpl: harness.fetchImpl,
+      }), terminalEvidence
+        ? /Ollama none reasoning tool-result probe did not return the expected tool-result marker/u
+        : /Ollama none reasoning namespace stream probe returned no terminal tool-call evidence/u);
+      assert.equal(harness.requests.length, terminalEvidence ? 9 : 8);
+    });
+  }
+});
+
+test("Ollama receipt fingerprints distinguish native thinking mappings with the same picker labels", () => {
+  const config = { providers: [{ id: "ollama", kind: "ollama-chat", baseUrl: "http://127.0.0.1:11434" }] };
+  const fingerprint = (model) => computeCertificationFingerprint(certificationSubjectForModel({
+    config, model, codexClientVersion: "0.171.0",
+  }));
+  assert.notEqual(fingerprint(reviewedOllama()), fingerprint(reviewedOllama({
+    ollamaThinkByEffort: { none: false, high: "high" },
+  })));
 });
 
 test("runs the complete P3 matrix serially and returns only exact passed gates", async () => {

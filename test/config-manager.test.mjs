@@ -3436,6 +3436,155 @@ test("reviewed reactivation preserves paused edits, exact rollback, and the orig
   }
 });
 
+test("reviewed missing historical alias reactivation retains paused edits and the original backup", async (t) => {
+  for (const [name, original, eol] of [
+    ["original native config", 'model = "gpt-5.6-sol"\r\n', "\r\n"],
+    ["originally absent config", undefined, "\n"],
+  ]) {
+    await t.test(name, async (subtest) => {
+      const fixture = await makeFixture(subtest);
+      if (original !== undefined) await writeFile(fixture.configPath, original);
+      const options = fixture.options();
+      options.modelProvider = options.provider.id = "model_bridge";
+      const firstInstall = await installConfig(options);
+      const backup = await snapshotFile(firstInstall.backupPath);
+      await deactivateManagedConfiguration(fixture.paths());
+      const pausedState = await readFile(fixture.statePath);
+      const baseline = JSON.parse(pausedState);
+      const unownedRoot = 'approval_policy = "on-request"' + eol;
+      const unownedTable = ["[features]", "other = true", "", "[example]", 'names = [', '  "model_providers",', "]", ""].join(eol);
+      const choices = ['model = "private-edited-native"', 'model_provider = "openai"', 'model_reasoning_effort = "high"', ""].join(eol);
+      const edited = choices + unownedRoot + unownedTable;
+      await writeFile(fixture.configPath, edited);
+      await chmod(fixture.configPath, 0o640);
+      const reviewed = await snapshotFile(fixture.configPath);
+      const recovery = { ...fixture.paths(), allowMissingHistoricalAlias: true };
+
+      assert.equal((await getConfigStatus(fixture.paths())).status, "suspension-conflict");
+      assert.equal((await previewConfigIntegration(fixture.paths())).canApply, false);
+      await assert.rejects(installConfig({ ...options, allowMissingHistoricalAlias: true }), { code: "ALREADY_INSTALLED" });
+      await assert.rejects(installConfig({ ...options, reactivationReceipt: {} }), { code: "REACTIVATION_RECEIPT_REQUIRED" });
+      assert.deepEqual(pickStatus(await getConfigStatus(recovery)), {
+        installed: false, healthy: true, status: "deactivated-changed",
+      });
+      const preview = await previewConfigIntegration(recovery);
+      assert.equal(preview.status, "none");
+      assert.equal(preview.canApply, true);
+      assert.equal(preview.requiresConfirmation, true);
+      assert.deepEqual(preview.changes.slice(-4), [
+        "review-paused-config-changes", "replace-paused-native-model",
+        "replace-paused-native-provider", "replace-paused-native-reasoning-effort",
+      ]);
+      assert.doesNotMatch(JSON.stringify(preview), /private-edited-native|on-request/u);
+      assert.deepEqual(await snapshotFile(fixture.configPath), reviewed);
+      await assert.rejects(inventoryDeactivatedConfigReactivation(recovery), { code: "CONFIGURATION_SUSPENSION_CONFLICT" });
+      await assert.rejects(inventoryDeactivatedConfigReactivation({
+        ...fixture.paths(), expectedPreviewToken: preview.previewToken,
+      }), { code: "CONFIGURATION_SUSPENSION_CONFLICT" });
+      const reviewedRecovery = { ...recovery, expectedPreviewToken: preview.previewToken };
+      const reactivationReceipt = await inventoryDeactivatedConfigReactivation(reviewedRecovery);
+      await writeFile(fixture.configPath, edited + "# concurrent native edit" + eol);
+      await assert.rejects(inventoryDeactivatedConfigReactivation(reviewedRecovery), { code: "INTEGRATION_PREVIEW_CHANGED" });
+      await assert.rejects(installConfig({ ...options, reactivationReceipt }), { code: "INTEGRATION_PREVIEW_CHANGED" });
+      await writeFile(fixture.configPath, edited);
+
+      const installed = await installConfig({ ...options, reactivationReceipt });
+      const active = JSON.parse(await readFile(fixture.statePath));
+      assert.equal(active.providerBaseUrl, baseline.providerBaseUrl);
+      assert.equal(active.backupPath, baseline.backupPath);
+      assert.equal(active.sourceSha256, baseline.sourceSha256);
+      assert.deepEqual(active.priorAssignments, baseline.priorAssignments);
+      assert.equal(active.installedSha256, undefined);
+      assert.equal((await getConfigStatus(fixture.paths())).healthy, true);
+      const activeConfig = await readFile(fixture.configPath, "utf8");
+      assert.ok(activeConfig.includes(unownedRoot) && activeConfig.includes(unownedTable));
+      assert.doesNotMatch(activeConfig, /private-edited-native|model_provider = "openai"/u);
+
+      await installed.rollback();
+      assert.equal(await readFile(fixture.configPath, "utf8"), edited);
+      assert.equal((await stat(fixture.configPath)).mode & 0o777, 0o640);
+      assert.deepEqual(await readFile(fixture.statePath), pausedState);
+
+      const retry = await inventoryDeactivatedConfigReactivation(reviewedRecovery);
+      await installConfig({ ...options, reactivationReceipt: retry });
+      await uninstallConfig(fixture.paths());
+      const restored = await readFile(fixture.configPath, "utf8");
+      assert.ok(restored.includes(unownedRoot) && restored.includes(unownedTable));
+      assert.equal(restored.includes('model = "gpt-5.6-sol"'), original !== undefined);
+      assert.doesNotMatch(restored, /private-edited-native/u);
+      assert.deepEqual(await snapshotFile(baseline.backupPath), backup);
+    });
+  }
+});
+
+test("the missing-alias review rejects remnants, foreign routing, ambiguity and unverified backups", async (t) => {
+  const fixture = await makeFixture(t);
+  const options = fixture.options();
+  options.modelProvider = options.provider.id = "model_bridge";
+  const { backupPath } = await installConfig(options);
+  await deactivateManagedConfiguration(fixture.paths());
+  const paused = await readFile(fixture.configPath, "utf8");
+  const savedState = await snapshotFile(fixture.statePath);
+  const recovery = { ...fixture.paths(), allowMissingHistoricalAlias: true };
+  const native = 'model = "gpt-5.6-sol"\n';
+  for (const invalid of [
+    native + "# >>> pickermux:historical-model-bridge >>>\n",
+    native + '[model_providers."model_bridge"]\n',
+    native + '[model_providers."model_bridge"\n',
+    native + '["model_providers"."\\u006dodel_bridge"]\n',
+    native + 'model_providers.model_bridge.base_url = "https://example.invalid/v1"\n',
+    native + '[model_providers."openai"]\n',
+    '[model_providers]\nmodel_bridge = {}\n',
+    "model_providers = {}\n",
+    native + paused + "# moved historical alias\n",
+    native + paused.replace("127.0.0.1:0/v1", "127.0.0.1:9/v1"),
+    native + CONFIG_MARKERS.providerBegin + "\n",
+    native + 'openai_base_url = "http://127.0.0.1:11434/v1"\n',
+    native + 'model_provider = "foreign"\n',
+    native + 'model = "another-model"\n',
+    native + 'profile = "ambiguous"\n',
+    Buffer.concat([Buffer.from(native + "# invalid "), Buffer.from([0xff, 0x0a])]),
+  ]) {
+    await writeFile(fixture.configPath, invalid);
+    const before = await snapshotFile(fixture.configPath);
+    const preview = await previewConfigIntegration(recovery);
+    assert.equal(preview.status, "conflict");
+    assert.equal(preview.canApply, false);
+    assert.equal((await getConfigStatus(recovery)).healthy, false);
+    await assert.rejects(inventoryDeactivatedConfigReactivation({
+      ...recovery, expectedPreviewToken: preview.previewToken,
+    }), { name: "ConfigManagerError" });
+    assert.deepEqual(await snapshotFile(fixture.configPath), before);
+    assert.deepEqual(await snapshotFile(fixture.statePath), savedState);
+  }
+
+  await unlink(fixture.configPath);
+  assert.equal((await previewConfigIntegration(recovery)).canApply, false);
+  assert.equal((await getConfigStatus(recovery)).healthy, false);
+  await writeFile(fixture.configPath, native);
+  const preview = await previewConfigIntegration(recovery);
+  assert.equal(preview.canApply, true);
+  await writeFile(backupPath, "changed original backup");
+  assert.equal((await previewConfigIntegration(recovery)).canApply, false);
+  assert.equal((await getConfigStatus(recovery)).healthy, false);
+  await assert.rejects(inventoryDeactivatedConfigReactivation({
+    ...recovery, expectedPreviewToken: preview.previewToken,
+  }), { code: "BACKUP_MISMATCH" });
+  assert.deepEqual(await snapshotFile(fixture.statePath), savedState);
+
+  const refresh = await makeFixture(t);
+  const refreshOptions = refresh.options();
+  refreshOptions.modelProvider = refreshOptions.provider.id = "model_bridge";
+  await installConfig(refreshOptions);
+  await suspendManagedConfiguration(refresh.paths());
+  await writeFile(refresh.configPath, native);
+  const refreshRecovery = { ...refresh.paths(), allowMissingHistoricalAlias: true };
+  assert.equal((await getConfigStatus(refreshRecovery)).status, "suspension-conflict");
+  assert.equal((await previewConfigIntegration(refreshRecovery)).canApply, false);
+  await assert.rejects(inventoryManagedConfigReactivation(refreshRecovery), { code: "CONFIGURATION_SUSPENSION_CONFLICT" });
+  await assert.rejects(inventoryDeactivatedConfigReactivation(refreshRecovery), { code: "CONFIGURATION_SUSPENSION_CONFLICT" });
+});
+
 test("edited paused config cannot adopt a foreign integration or ambiguous historical alias", async (t) => {
   const fixture = await makeFixture(t);
   await writeFile(fixture.configPath, 'approval_policy = "on-request"\n');

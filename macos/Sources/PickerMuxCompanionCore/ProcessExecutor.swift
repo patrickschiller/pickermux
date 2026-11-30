@@ -170,6 +170,8 @@ private final class ProcessSession: @unchecked Sendable {
 }
 
 public struct PickerMuxClient {
+  private static let localProviderActions: [CompanionAction] = [.localProviderSettings, .localProviderPreview, .localProviderApply]
+  private static let bundledActions: [CompanionAction] = [.configurationPreview, .configurationApply, .updateCheck, .diagnose]
   public let executor: any CompanionExecuting
   public let home: URL
   private let launcherResolver: () throws -> URL
@@ -191,6 +193,15 @@ public struct PickerMuxClient {
     try await resolvedStatus().snapshot
   }
 
+  public func ollamaProgress(showThinking: Bool) async throws -> OllamaLiveProgress {
+    let runtime = try nodeResolver()
+    let invocation = BackendInvocation(executable: runtime, leadingArguments: [try launcherResolver().path])
+    let input = try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "showThinking": showThinking], options: [.sortedKeys])
+    let result = try await execute(invocation, arguments: ["companion", "ollama-progress"], input: input, timeout: 4, runtime: runtime)
+    guard result.exitCode == 0 else { throw CompanionFailure.processFailed }
+    return try OllamaLiveProgress.decode(result.stdout, showThinking: showThinking)
+  }
+
   public func checkUpdatesFromBundledBackend() async throws -> CompanionResult {
     let runtime = try await validatedRuntime()
     let selected = try await resolvedBundledStatus(runtime: runtime)
@@ -208,10 +219,56 @@ public struct PickerMuxClient {
     return try await run(action, confirmed: confirmed, previewToken: previewToken, selected: selected)
   }
 
+  public func localProviderContext(appVersion: String) async throws
+    -> (snapshot: CompanionSnapshot, settings: CompanionResult?) {
+    let selected = try await resolvedLocalProviderStatus(appVersion: appVersion)
+    let settings = selected.snapshot.actions.contains(.localProviderSettings)
+      ? try await run(.localProviderSettings, confirmed: false, previewToken: nil,
+          allowInstalledBundledLocalProvider: true, selected: selected) : nil
+    return (selected.snapshot, settings)
+  }
+
+  public func localProviderPreview(_ profile: LocalProviderProfile, appVersion: String) async throws -> CompanionResult {
+    try await runLocalProvider(.localProviderPreview, profile: profile, appVersion: appVersion)
+  }
+
+  public func applyLocalProvider(_ profile: LocalProviderProfile, previewToken: String,
+                                 appVersion: String) async throws -> CompanionResult {
+    try await runLocalProvider(.localProviderApply, profile: profile, previewToken: previewToken, appVersion: appVersion)
+  }
+
+  private func runLocalProvider(_ action: CompanionAction, profile: LocalProviderProfile? = nil,
+                                previewToken: String? = nil, appVersion: String) async throws -> CompanionResult {
+    let selected = try await resolvedLocalProviderStatus(appVersion: appVersion)
+    return try await run(action, confirmed: action == .localProviderApply, previewToken: previewToken,
+      localProvider: profile, allowInstalledBundledLocalProvider: true, selected: selected)
+  }
+
+  private func resolvedLocalProviderStatus(appVersion: String) async throws
+    -> (snapshot: CompanionSnapshot, invocation: BackendInvocation, bundled: Bool, runtime: URL) {
+    let installed = try await resolvedStatus()
+    guard !installed.snapshot.supportsLocalProviderSetup,
+          !installed.bundled, installed.snapshot.installation.status == "installed",
+          IntegrationToggleState(snapshot: installed.snapshot).isEnabled,
+          bundledBackendManifestHash != nil,
+          companionBackendUpgradeAvailable(appVersion: appVersion, snapshot: installed.snapshot) else { return installed }
+    let bundled = try await resolvedBundledStatus(runtime: installed.runtime, installedLocalProviderUpgrade: true)
+    guard bundled.snapshot.version == appVersion,
+          bundled.snapshot.installation.status == "installed",
+          bundled.snapshot.supportsLocalProviderSetup,
+          compareCompanionVersions(bundled.snapshot.version, installed.snapshot.version) == 1
+    else { throw CompanionFailure.incompatibleProtocol }
+    return bundled
+  }
+
   private func run(_ action: CompanionAction, confirmed: Bool, previewToken: String?,
+                   localProvider: LocalProviderProfile? = nil,
+                   allowInstalledBundledLocalProvider: Bool = false,
                    selected: (snapshot: CompanionSnapshot, invocation: BackendInvocation, bundled: Bool, runtime: URL)) async throws -> CompanionResult {
+    let bundledLocalSetup = (selected.snapshot.installation.status == "not-installed" || allowInstalledBundledLocalProvider) &&
+      Self.localProviderActions.contains(action)
     guard selected.snapshot.actions.contains(action),
-          !selected.bundled || [.configurationPreview, .configurationApply, .updateCheck, .diagnose].contains(action)
+          !selected.bundled || Self.bundledActions.contains(action) || bundledLocalSetup
     else { throw CompanionFailure.incompatibleProtocol }
     if [.uninstallPreview, .uninstall].contains(action) {
       guard !selected.bundled, selected.snapshot.supportsNativeUninstall else { throw CompanionFailure.incompatibleProtocol }
@@ -221,8 +278,11 @@ public struct PickerMuxClient {
             selected.snapshot.providerConfiguration?.status == .nativeOnly
       else { throw CompanionFailure.incompatibleProtocol }
     }
-    let input = try actionRequest(action, confirmed: confirmed, previewToken: previewToken)
-    let result = try await execute(selected.invocation, arguments: ["companion", "run"], input: input, timeout: action.timeout, runtime: selected.runtime)
+    let bundledLocalUpgrade = selected.bundled && selected.snapshot.installation.status == "installed" && bundledLocalSetup
+    if bundledLocalUpgrade && bundledBackendManifestHash == nil { throw CompanionFailure.unsafeLauncher }
+    let input = try actionRequest(action, confirmed: confirmed, previewToken: previewToken, localProvider: localProvider)
+    let result = try await execute(selected.invocation, arguments: ["companion", "run"], input: input, timeout: action.timeout,
+      runtime: selected.runtime, bundledProviderManifest: bundledLocalUpgrade ? bundledBackendManifestHash : nil)
     let envelope = try CompanionResult.decode(result.stdout)
     guard result.exitCode == 0 || !envelope.ok else { throw CompanionFailure.processFailed }
     if envelope.ok && action == .uninstallPreview && envelope.uninstallPreview == nil { throw CompanionFailure.incompatibleProtocol }
@@ -232,6 +292,15 @@ public struct PickerMuxClient {
       throw CompanionFailure.incompatibleProtocol
     }
     if envelope.ok && action == .lmStudioDefaultApply && envelope.lmStudioDefaultApply == nil {
+      throw CompanionFailure.incompatibleProtocol
+    }
+    if envelope.ok && action == .localProviderSettings && envelope.localProviderSettings == nil {
+      throw CompanionFailure.incompatibleProtocol
+    }
+    if envelope.ok && action == .localProviderPreview && envelope.localProviderPreview?.localProviderKind != localProvider?.kind {
+      throw CompanionFailure.incompatibleProtocol
+    }
+    if envelope.ok && action == .localProviderApply && envelope.localProviderApply?.localProviderKind != localProvider?.kind {
       throw CompanionFailure.incompatibleProtocol
     }
     if envelope.ok && [.fullRefresh, .recover].contains(action) && envelope.recoveryStart?.action != action.rawValue {
@@ -264,12 +333,16 @@ public struct PickerMuxClient {
     }
   }
 
-  private func resolvedBundledStatus(runtime: URL) async throws -> (snapshot: CompanionSnapshot, invocation: BackendInvocation, bundled: Bool, runtime: URL) {
+  private func resolvedBundledStatus(runtime: URL, installedLocalProviderUpgrade: Bool = false) async throws
+    -> (snapshot: CompanionSnapshot, invocation: BackendInvocation, bundled: Bool, runtime: URL) {
     let invocation = try backendResolver()
     guard invocation.executable == runtime else { throw CompanionFailure.unsafeLauncher }
     let result = try await execute(invocation, arguments: ["companion", "status"], timeout: 45, runtime: runtime)
     guard result.exitCode == 0 else { throw CompanionFailure.processFailed }
-    return (try CompanionSnapshot.decode(result.stdout).allowingOnly([.configurationPreview, .configurationApply, .updateCheck, .diagnose], bundledBackend: true), invocation, true, runtime)
+    let snapshot = try CompanionSnapshot.decode(result.stdout)
+    let allowsLocalProvider = snapshot.installation.status == "not-installed" || installedLocalProviderUpgrade
+    let allowed = allowsLocalProvider ? Self.bundledActions + Self.localProviderActions : Self.bundledActions
+    return (snapshot.allowingOnly(allowed, bundledBackend: true), invocation, true, runtime)
   }
 
   fileprivate func bundledUpgradeStatus(appVersion: String, requiringPausedConfigurationReview: Bool) async throws
@@ -302,11 +375,15 @@ public struct PickerMuxClient {
     return try await run(action, confirmed: confirmed, previewToken: previewToken, selected: selected)
   }
 
-  private func execute(_ invocation: BackendInvocation, arguments: [String], input: Data? = nil, timeout: TimeInterval, runtime: URL) async throws -> ProcessOutput {
+  private func execute(_ invocation: BackendInvocation, arguments: [String], input: Data? = nil, timeout: TimeInterval,
+                       runtime: URL, bundledProviderManifest: String? = nil) async throws -> ProcessOutput {
     var environment = companionEnvironment(home: home)
     // Lifecycle child commands use the verified runtime directory and system
     // binaries without consulting an inherited PATH or a login shell.
     environment["PATH"] = runtime.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin"
+    if let bundledProviderManifest {
+      environment["PICKERMUX_BUNDLED_MANIFEST_SHA256"] = bundledProviderManifest
+    }
     return try await executor.run(executable: invocation.executable, arguments: invocation.leadingArguments + arguments,
                                   input: input, environment: environment, timeout: timeout)
   }

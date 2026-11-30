@@ -106,6 +106,97 @@ function subject(inputConfig, model) {
   });
 }
 
+async function ollamaFixture(t) {
+  const setup = await fixture(t);
+  const model = {
+    id: "ollama/tool-example:latest", upstreamId: "tool-example:latest", providerId: "ollama",
+    providerKind: "ollama-chat", providerBaseUrl: "http://127.0.0.1:11434",
+    contextWindow: 8_192, reasoningEffort: "none", reasoningEfforts: ["none"],
+    ollamaThinkByEffort: { none: false },
+    capabilities: {
+      ollamaToolProtocol: "pickermux-ollama-chat-tools-v1",
+      ollamaModelDigest: `sha256:${"a".repeat(64)}`,
+      ollamaVersion: "0.40.18",
+    },
+  };
+  setup.config = {
+    ...setup.config,
+    providers: [{
+      id: model.providerId, kind: model.providerKind, baseUrl: model.providerBaseUrl,
+      models: [{ id: model.upstreamId, slug: model.id, contextWindow: model.contextWindow }],
+    }],
+  };
+  return { setup, model };
+}
+
+test("explicit Ollama certification publishes only the model-bound Direct receipt", async (t) => {
+  const { setup, model } = await ollamaFixture(t);
+  const modelSubject = subject(setup.config, model);
+  const result = await runCertificationTransaction({ ...setup, targetModelIds: [model.id] }, {
+    refreshImpl: async () => ({ externalModels: [model], certificationPendingGateVersion: 1 }),
+    readCatalogImpl: async () => conservativeCatalog(model),
+    discoverImpl: async () => ({ models: [model] }),
+    clientVersionImpl: async () => CODEX_VERSION,
+    runModelCertificationImpl: async ({ model: candidate }) => {
+      assert.equal(candidate.providerKind, "ollama-chat");
+      assert.equal((await getModelCertificationStatus(setup.paths.certificationPath, modelSubject)).status, "pending");
+      return allDirectGates();
+    },
+    runEfficientFidelityCertificationImpl: () => assert.fail("Ollama has no Efficient Fidelity probe"),
+  });
+  assert.equal(result.certified.length, 1);
+  assert.equal(result.certified[0].efficientFidelity, "not-applicable");
+  const receipt = await getModelCertificationStatus(setup.paths.certificationPath, modelSubject);
+  assert.equal(receipt.status, "valid");
+  assert.deepEqual(receipt.receipt.gates, allDirectGates());
+});
+
+test("pending Ollama recovery clears the old grant after the exact route is published as text only", async (t) => {
+  const { setup, model } = await ollamaFixture(t);
+  const original = subject(setup.config, model);
+  const textOnly = { ...model, capabilities: {} };
+  await recordPassedCertification(setup.paths.certificationPath, original, allDirectGates());
+  await stageModelCertificationDeactivation(setup.paths.certificationPath, [model.id]);
+  const result = await runCertificationTransaction({
+    ...setup, targetModelIds: [], ollamaTextOnlyRecoveryModelIds: [model.id],
+  }, {
+    refreshImpl: async () => ({ externalModels: [textOnly], certificationPendingGateVersion: 1 }),
+    readCatalogImpl: async () => {
+      assert.equal((await getModelCertificationStatus(setup.paths.certificationPath, original)).status, "pending");
+      return conservativeCatalog(textOnly);
+    },
+    runModelCertificationImpl: () => assert.fail("recovering an ineligible route must not probe"),
+  });
+  assert.deepEqual(result.certified, []);
+  assert.deepEqual(result.recoveredPending, [model.id]);
+  assert.equal((await getModelCertificationStatus(setup.paths.certificationPath, original)).status, "missing");
+});
+
+test("pending Ollama recovery requires a matching ineligible route and a conservative publication", async (t) => {
+  for (const [name, override, expected] of [
+    ["reviewed identity", (model) => model, /no longer matches a text-only configuration/u],
+    ["different tag", (model) => ({ ...model, upstreamId: "different:latest", capabilities: {} }), /no longer matches/u],
+    ["stale tool flags", (model) => ({ ...model, capabilities: {} }), /was not published conservatively/u],
+  ]) {
+    await t.test(name, async (t) => {
+      const { setup, model } = await ollamaFixture(t);
+      const original = subject(setup.config, model);
+      await recordPassedCertification(setup.paths.certificationPath, original, allDirectGates());
+      await stageModelCertificationDeactivation(setup.paths.certificationPath, [model.id]);
+      const catalog = conservativeCatalog(model);
+      if (name === "stale tool flags") catalog.models[0].tool_mode = "direct";
+      await assert.rejects(runCertificationTransaction({
+        ...setup, targetModelIds: [], ollamaTextOnlyRecoveryModelIds: [model.id],
+      }, {
+        refreshImpl: async () => ({ externalModels: [override(model)], certificationPendingGateVersion: 1 }),
+        readCatalogImpl: async () => catalog,
+        clearDeactivationImpl: () => assert.fail("unproven recovery must retain the pending barrier"),
+      }), expected);
+      assert.equal((await getModelCertificationStatus(setup.paths.certificationPath, original)).status, "pending");
+    });
+  }
+});
+
 test("deactivation refresh failure sends no probe and keeps the pending barrier", async (t) => {
   const setup = await fixture(t);
   const original = discoveredModel();

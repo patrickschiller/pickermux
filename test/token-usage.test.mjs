@@ -87,6 +87,10 @@ test("performance projection strips private fields and rejects unsafe bounds or 
   noisy.prompt = "private-canary";
   noisy.providers[0].endpoint = "http://private.invalid";
   assert.deepEqual(projectTokenPerformanceSnapshot(noisy), clean);
+  const request = { schemaVersion: 1, status: "available", providers: [
+    { providerId: "lmstudio", status: "available", ...counts, requestDurationMs: 2500 },
+  ] };
+  assert.deepEqual(projectTokenPerformanceSnapshot(request), request);
   for (const mutate of [
     (v) => { v.schemaVersion = 2; }, (v) => { v.status = "unavailable"; },
     (v) => { v.providers.push(v.providers[0]); }, (v) => { v.providers[0].providerId = "private/model"; },
@@ -94,6 +98,8 @@ test("performance projection strips private fields and rejects unsafe bounds or 
     (v) => { v.providers[0].totalTokens = undefined; }, (v) => { v.providers[0].totalTokens = 999; },
     (v) => { v.providers[0].generationDurationMs = "1500"; }, (v) => { v.providers[0].generationDurationMs = 0; },
     (v) => { v.providers[0].generationDurationMs = TOKEN_GENERATION_MAX_DURATION_MS + 1; },
+    (v) => { v.providers[0].requestDurationMs = 2500; },
+    (v) => { delete v.providers[0].generationDurationMs; v.providers[0].requestDurationMs = -1; },
   ]) {
     const invalid = structuredClone(clean);
     mutate(invalid);

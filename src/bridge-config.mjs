@@ -21,7 +21,10 @@ export const BRIDGE_DEFAULTS = Object.freeze({
   }),
 });
 
-const TOP_LEVEL_KEYS = new Set(["schemaVersion", "bridge", "providers"]);
+const TOP_LEVEL_KEYS = new Set(["schemaVersion", "bridge", "providers", "localProviderProfiles"]);
+export const LOCAL_PROVIDER_PROFILE_MAX_MODELS = 16;
+export const LOCAL_PROVIDER_PROFILE_MAX_MODEL_NAME_BYTES = 2_500;
+const LOCAL_PROVIDER_PROFILE_KINDS = new Set(["lmstudio", "ollama"]);
 const BRIDGE_KEYS = new Set([
   "host",
   "port",
@@ -58,6 +61,7 @@ const SUPPORTED_PROVIDER_KINDS = new Set([
   "lmstudio-responses",
   "openai-responses",
   "mlx-chat-completions",
+  "ollama-chat",
 ]);
 const SUPPORTED_REASONING_EFFORTS = new Set([
   "none",
@@ -69,6 +73,12 @@ const SUPPORTED_REASONING_EFFORTS = new Set([
   "max",
   "ultra",
 ]);
+const NO_REASONING_EFFORTS = new Set(["none"]);
+const OLLAMA_BASE_URL = /^http:\/\/127\.0\.0\.1(?::[1-9][0-9]{0,4})?\/?$/u;
+const OLLAMA_MODEL_ID = /^(?:(?:[A-Za-z0-9_][A-Za-z0-9_.:-]{0,349}\/)?[A-Za-z0-9_][A-Za-z0-9_-]{0,79}\/)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}:[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}$/u;
+const OLLAMA_SOURCE_TAG = /:(?:local|cloud)$|-cloud$/iu;
+const OLLAMA_MIN_CONTEXT_WINDOW = 1_024;
+const OLLAMA_MAX_CONTEXT_WINDOW = 262_144;
 const LM_STUDIO_RESPONSES_REASONING_EFFORTS = new Set([
   "none",
   "minimal",
@@ -304,6 +314,10 @@ function normalizeModel(input, providerId, providerKind, index, seenIds, seenSlu
   assertOnlyKeys(input, MODEL_KEYS, label);
 
   const id = requireSingleLine(input.id, `${label}.id`);
+  if (providerKind === "ollama-chat" &&
+    (input.id !== id || !OLLAMA_MODEL_ID.test(id) || OLLAMA_SOURCE_TAG.test(id))) {
+    throw new Error(`${label}.id must be an exact local Ollama model name with an explicit tag`);
+  }
   if (seenIds.has(id)) {
     throw new Error(`Duplicate upstream model id ${id} for provider ${providerId}`);
   }
@@ -344,8 +358,8 @@ function normalizeModel(input, providerId, providerKind, index, seenIds, seenSlu
   }
 
   const supportedReasoningEfforts =
-    providerKind === "mlx-chat-completions"
-      ? new Set(["none"])
+    providerKind === "mlx-chat-completions" || providerKind === "ollama-chat"
+      ? NO_REASONING_EFFORTS
       : providerKind === "lmstudio-responses"
       ? LM_STUDIO_RESPONSES_REASONING_EFFORTS
       : SUPPORTED_REASONING_EFFORTS;
@@ -403,6 +417,16 @@ function normalizeModel(input, providerId, providerKind, index, seenIds, seenSlu
     normalized.reasoningEfforts = ["none"];
   }
 
+  if (providerKind === "ollama-chat") {
+    if (normalized.type !== "llm" || !Number.isSafeInteger(normalized.contextWindow) ||
+      normalized.contextWindow < OLLAMA_MIN_CONTEXT_WINDOW ||
+      normalized.contextWindow > OLLAMA_MAX_CONTEXT_WINDOW) {
+      throw new Error(`${label} requires type=llm and contextWindow between ${OLLAMA_MIN_CONTEXT_WINDOW} and ${OLLAMA_MAX_CONTEXT_WINDOW}`);
+    }
+    normalized.reasoningEffort = "none";
+    normalized.reasoningEfforts = ["none"];
+  }
+
   seenIds.add(id);
   seenSlugs.add(slug);
   return normalized;
@@ -450,12 +474,21 @@ function normalizeProvider(input, index, seenProviderIds, seenSlugs) {
 
   if (!SUPPORTED_PROVIDER_KINDS.has(input.kind)) {
     throw new Error(
-      `${label}.kind must be lmstudio-responses, openai-responses, or mlx-chat-completions`,
+      `${label}.kind must be lmstudio-responses, openai-responses, mlx-chat-completions, or ollama-chat`,
     );
   }
   const discovery = normalizeDiscovery(input.discovery, input.kind, label);
   if (typeof input.allowPrivateNetwork !== "boolean") {
     throw new Error(`${label}.allowPrivateNetwork must be a boolean`);
+  }
+  if (input.kind === "ollama-chat") {
+    if (typeof input.baseUrl !== "string" || !OLLAMA_BASE_URL.test(input.baseUrl) ||
+      input.baseUrl.trim() !== input.baseUrl) {
+      throw new Error(`${label}.baseUrl must be a 127.0.0.1 HTTP origin without an API path`);
+    }
+    if (input.credentialEnv !== undefined || input.credentialKeychain !== undefined) {
+      throw new Error(`${label} does not accept credentials for its local Ollama server`);
+    }
   }
   const baseUrl = normalizeProviderBaseUrl(
     input.baseUrl,
@@ -504,6 +537,9 @@ function normalizeProvider(input, index, seenProviderIds, seenSlugs) {
   if (input.models.length === 0 && discovery.mode !== "loaded") {
     throw new Error(`${label}.models must contain at least one model`);
   }
+  if (input.kind === "ollama-chat" && input.models.length > discovery.maxModels) {
+    throw new Error(`${label}.models exceeds discovery.maxModels for the Ollama allowlist`);
+  }
   const seenIds = new Set();
   const models = input.models.map((model, modelIndex) =>
     normalizeModel(model, id, input.kind, modelIndex, seenIds, seenSlugs),
@@ -524,6 +560,35 @@ function normalizeProvider(input, index, seenProviderIds, seenSlugs) {
   if (credentialEnv !== undefined) provider.credentialEnv = credentialEnv;
   if (credentialKeychain === true) provider.credentialKeychain = true;
   return provider;
+}
+
+/** Identify replaceable Companion profiles without adopting other user routes. */
+export function guidedLocalProviderKind(provider) {
+  if (provider?.allowPrivateNetwork !== true || provider.credentialEnv !== undefined ||
+    provider.credentialKeychain !== undefined) return undefined;
+  if (provider.id === "lmstudio" && provider.kind === "lmstudio-responses" &&
+    /^http:\/\/127\.0\.0\.1(?::[0-9]{1,5})?\/v1$/u.test(provider.baseUrl) &&
+    provider.discovery?.mode === "loaded") return "lmstudio";
+  if (provider.id === "ollama" && provider.kind === "ollama-chat" &&
+    OLLAMA_BASE_URL.test(provider.baseUrl) && Array.isArray(provider.models) &&
+    provider.models.length >= 1 && provider.models.length <= LOCAL_PROVIDER_PROFILE_MAX_MODELS &&
+    provider.models.reduce((size, model) => size + model.id.length, 0) <=
+      LOCAL_PROVIDER_PROFILE_MAX_MODEL_NAME_BYTES) {
+    return "ollama";
+  }
+  return undefined;
+}
+
+function normalizeLocalProviderProfiles(input) {
+  assertPlainObject(input, "localProviderProfiles");
+  assertOnlyKeys(input, LOCAL_PROVIDER_PROFILE_KINDS, "localProviderProfiles");
+  return Object.fromEntries(Object.entries(input).map(([kind, value]) => {
+    const provider = normalizeProvider(value, "localProfile", new Set(), new Set());
+    if (guidedLocalProviderKind(provider) !== kind) {
+      throw new Error("localProviderProfiles must contain only matching local provider presets");
+    }
+    return [kind, provider];
+  }));
 }
 
 /**
@@ -548,6 +613,9 @@ export function validateBridgeConfig(input) {
     providers: input.providers.map((provider, index) =>
       normalizeProvider(provider, index, seenProviderIds, seenSlugs),
     ),
+    ...(input.localProviderProfiles === undefined
+      ? {}
+      : { localProviderProfiles: normalizeLocalProviderProfiles(input.localProviderProfiles) }),
   };
 }
 

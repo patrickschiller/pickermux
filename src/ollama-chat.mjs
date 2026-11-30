@@ -1,0 +1,729 @@
+import { randomUUID } from "node:crypto";
+import { TextDecoder } from "node:util";
+
+import { normalizeOllamaModelDigest } from "./ollama-capabilities.mjs";
+import {
+  normalizeOllamaThinkProfile,
+  OLLAMA_PLAIN_THINKING,
+  OLLAMA_REASONING_EFFORTS,
+} from "./ollama-thinking.mjs";
+import { ResponseTransformError } from "./responses-transform.mjs";
+import { isTokenGenerationDuration, TOKEN_GENERATION_MAX_DURATION_MS } from "./token-usage.mjs";
+import { rewriteResponseFunctionCalls } from "./tool-normalization.mjs";
+
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_NDJSON_LINE_BYTES = 1024 * 1024;
+const MAX_ARGUMENT_BYTES = 64 * 1024;
+const MAX_ARGUMENT_DEPTH = 128;
+const MAX_ARGUMENT_NODES = 10_000;
+const NANOSECONDS_PER_MILLISECOND = 1_000_000;
+const SERIAL_TOOL_INSTRUCTIONS = "If you need a tool, make at most one complete tool call in each response. " +
+  "Wait for its result before making another call. Answer when you have enough context.";
+const REQUEST_KEYS = [
+  "model", "input", "instructions", "stream", "max_output_tokens", "reasoning",
+  "tools", "tool_choice", "parallel_tool_calls", "store", "include", "metadata",
+  "client_metadata", "text", "prompt_cache_key", "previous_response_id",
+  "truncation", "service_tier", "background", "stream_options", "request_country",
+];
+const MESSAGE_KEYS = [
+  "type", "role", "content", "id", "status", "phase",
+  "internal_chat_message_metadata_passthrough",
+];
+const CALL_KEYS = ["type", "id", "call_id", "name", "arguments", "status"];
+const RESULT_KEYS = ["type", "id", "call_id", "name", "namespace", "output", "status"];
+const CODEX_PAGE_CONTEXT_KEYS = [
+  "type", "id", "namespace", "name", "output", "internal_chat_message_metadata_passthrough",
+];
+const CODEX_PAGE_ITEM_ID = /^fco_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const CODEX_PAGE_PART = /^codex_apps_selected_page_part_([1-9]\d{0,15})_of_([1-9]\d{0,15})$/u;
+const TOKEN_KEYS = ["prompt_eval_count", "prompt_eval_cached_count", "eval_count"];
+const TIMING_KEYS = ["total_duration", "load_duration", "prompt_eval_duration", "eval_duration"];
+const RESPONSE_KEYS = ["model", "created_at", "message", "done", "done_reason", ...TOKEN_KEYS, ...TIMING_KEYS];
+
+function onlyKeys(value, allowed) {
+  return isObject(value) && Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function isObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isCodexPageContext(item) {
+  if (!onlyKeys(item, CODEX_PAGE_CONTEXT_KEYS) || item.type !== "function_call_output" ||
+    item.namespace !== "agent" || typeof item.name !== "string" || typeof item.output !== "string" ||
+    (item.id !== undefined && (typeof item.id !== "string" || item.id.length !== 40 ||
+      !CODEX_PAGE_ITEM_ID.test(item.id)))) return false;
+  const metadata = item.internal_chat_message_metadata_passthrough;
+  if (metadata !== undefined && (metadata === null || typeof metadata !== "object" || Array.isArray(metadata))) {
+    return false;
+  }
+  if (item.name === "codex_apps_open_page") return true;
+  const part = CODEX_PAGE_PART.exec(item.name);
+  return part !== null && part[0] === item.name &&
+    Number.isSafeInteger(Number(part[2])) && Number(part[1]) <= Number(part[2]);
+}
+
+export function omitOllamaCompanionPageContext(body) {
+  if (!Array.isArray(body.input)) return body;
+  // Codex Desktop injects Page state as standalone output with no call_id.
+  // Omit the whole item before the tool-history guard, including its contents.
+  return { ...body, input: body.input.filter((item) => !isCodexPageContext(item)) };
+}
+
+function validName(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
+    !/[\u0000-\u0020\u007f]/u.test(value);
+}
+
+function toolName(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 &&
+    !/[^A-Za-z0-9_.-]/u.test(value);
+}
+
+function requestAssert(condition) {
+  if (!condition) {
+    const error = new Error("The Ollama request requires a supported chat format");
+    error.statusCode = 400;
+    error.code = "OLLAMA_REQUEST_UNSUPPORTED";
+    throw error;
+  }
+}
+
+function responseAssert(condition) {
+  if (!condition) throw new ResponseTransformError("The Ollama response has an unsupported format");
+}
+
+function ollamaResponseError(code, message) {
+  const error = new ResponseTransformError(message);
+  error.code = code;
+  return error;
+}
+
+function toolCallAssert(condition) {
+  if (!condition) {
+    throw ollamaResponseError("OLLAMA_TOOL_CALL_INVALID", "Ollama returned an invalid function call");
+  }
+}
+
+function assertSingleToolCall(condition) {
+  if (!condition) {
+    throw ollamaResponseError("OLLAMA_MULTIPLE_TOOL_CALLS", "Ollama returned multiple function calls in one response");
+  }
+}
+
+function textContent(content, role) {
+  if (typeof content === "string") return content;
+  requestAssert(Array.isArray(content) && content.length > 0);
+  return content.map((part) => {
+    const output = role === "assistant" && part?.type === "output_text";
+    requestAssert(onlyKeys(part, ["type", "text", "annotations", "logprobs"]) &&
+      (part.type === "input_text" || output) && typeof part.text === "string" &&
+      (part.annotations === undefined || Array.isArray(part.annotations)) &&
+      (part.logprobs === undefined || (output && (part.logprobs === null ||
+        (Array.isArray(part.logprobs) && part.logprobs.length === 0)))));
+    return part.text;
+  }).join("");
+}
+
+function toolInventory(body, allowTools) {
+  requestAssert(body.tools === undefined || (Array.isArray(body.tools) &&
+    (allowTools || body.tools.length === 0)));
+  const tools = new Map();
+  for (const tool of body.tools ?? []) {
+    requestAssert(onlyKeys(tool, ["type", "name", "description", "parameters", "strict"]) &&
+      tool.type === "function" && toolName(tool.name) && !tools.has(tool.name) &&
+      (tool.description === undefined || typeof tool.description === "string") &&
+      (tool.strict === undefined || typeof tool.strict === "boolean") &&
+      isObject(tool.parameters));
+    // Native ToolFunction receives the schema without Responses-only flags.
+    const { name, description, parameters } = tool;
+    tools.set(name, { type: "function", function: { name, description, parameters } });
+  }
+  return tools;
+}
+
+function selectTools(choice, tools, allowTools) {
+  if (choice === "none") return [];
+  if (choice === undefined || choice === "auto") return [...tools.values()];
+  requestAssert(allowTools && tools.size > 0);
+  // Ollama has no tool_choice field. Restrict its inventory here and enforce
+  // a required call when validating the completed response.
+  if (choice === "required") return [...tools.values()];
+  const selected = onlyKeys(choice, ["type", "name"])
+    ? choice.name
+    : onlyKeys(choice, ["type", "function"]) && onlyKeys(choice.function, ["name"])
+      ? choice.function.name : undefined;
+  requestAssert(tools.has(selected) && choice.type === "function");
+  return [tools.get(selected)];
+}
+
+function completeToolHistoryItem(item, keys) {
+  return onlyKeys(item, keys) && validName(item.call_id) && item.call_id.length <= 256 &&
+    (item.id === undefined || (validName(item.id) && item.id.length <= 256)) &&
+    (item.status === undefined || item.status === "completed");
+}
+
+function matchesToolResult(item, pendingCall, toolCodec) {
+  if (item?.type !== "function_call_output" || !completeToolHistoryItem(item, RESULT_KEYS) ||
+    item.call_id !== pendingCall.callId) return false;
+  const wireName = pendingCall.nativeCall.function.name;
+  const mapped = toolCodec?.reverse?.get(wireName);
+  const publicName = mapped?.name ?? wireName;
+  const namespace = mapped?.namespace ?? toolCodec?.forward?.get(`functions\0${wireName}`)?.namespace;
+  return (item.name === undefined || item.name === publicName) &&
+    (item.namespace === undefined || item.namespace === namespace);
+}
+
+function conversationMessages(body, tools, toolCodec) {
+  const messages = [];
+  if (typeof body.instructions === "string" && body.instructions.length > 0) {
+    messages.push({ role: "system", content: body.instructions });
+  }
+  if (typeof body.input === "string") return [...messages, { role: "user", content: body.input }];
+  requestAssert(Array.isArray(body.input));
+  const seenCalls = new Set();
+  let pendingCall;
+  for (const item of body.input) {
+    if (pendingCall) {
+      requestAssert(matchesToolResult(item, pendingCall, toolCodec));
+      const { id, function: { name } } = pendingCall.nativeCall;
+      messages.push({ role: "tool", content: textContent(item.output, "user"), tool_name: name, tool_call_id: id });
+      pendingCall = undefined;
+      continue;
+    }
+    if (tools.size > 0 && item?.type === "function_call") {
+      requestAssert(completeToolHistoryItem(item, CALL_KEYS) && tools.has(item.name) &&
+        !seenCalls.has(item.call_id) && typeof item.arguments === "string" &&
+        Buffer.byteLength(item.arguments) <= MAX_ARGUMENT_BYTES);
+      const args = parseToolArguments(item.arguments);
+      // Only the provider's projected call and result share this request-local ID.
+      const nativeCall = { id: syntheticId("call"), function: { index: 0, name: item.name, arguments: args } };
+      seenCalls.add(item.call_id);
+      pendingCall = { callId: item.call_id, nativeCall };
+      const previous = messages.at(-1);
+      if (previous?.role === "assistant") previous.tool_calls = [nativeCall];
+      else messages.push({ role: "assistant", content: "", tool_calls: [nativeCall] });
+      continue;
+    }
+    requestAssert(onlyKeys(item, MESSAGE_KEYS) && (item.type === undefined || item.type === "message") &&
+      ["system", "developer", "user", "assistant"].includes(item.role) &&
+      (item.id === undefined || validName(item.id)) &&
+      (item.status === undefined || item.status === "completed" ||
+        (item.role === "assistant" && item.status === "incomplete")) &&
+      (item.phase === undefined || ["commentary", "final_answer"].includes(item.phase)));
+    const role = item.role === "developer" ? "system" : item.role;
+    const content = textContent(item.content, role);
+    const previous = messages.at(-1);
+    // Many Ollama templates only read one leading system message.
+    if (role === "system" && previous?.role === "system") previous.content += `\n\n${content}`;
+    else messages.push({ role, content });
+  }
+  requestAssert(pendingCall === undefined && messages.some(({ role }) => role === "user"));
+  return messages;
+}
+
+function localName(upstreamModel) {
+  return `${upstreamModel}:local`;
+}
+
+function isPinnedWireModel(value) {
+  if (typeof value !== "string" || !value.endsWith(":local")) return false;
+  const digest = value.slice(0, -":local".length);
+  return normalizeOllamaModelDigest(digest) === digest;
+}
+
+function syntheticId(prefix) {
+  return `${prefix}_${randomUUID().replaceAll("-", "")}`;
+}
+
+function ollamaThinking(body, route) {
+  const requested = body.reasoning?.effort;
+  const effort = requested === undefined ? route.reasoningEffort ?? "none" : requested;
+  const profile = route.ollamaThinkByEffort === undefined
+    ? OLLAMA_PLAIN_THINKING
+    : normalizeOllamaThinkProfile(route);
+  requestAssert(profile && OLLAMA_REASONING_EFFORTS.includes(effort) &&
+    Object.hasOwn(profile.ollamaThinkByEffort, effort) &&
+    (route.reasoningEfforts === undefined ||
+      (Array.isArray(route.reasoningEfforts) && route.reasoningEfforts.includes(effort))));
+  return profile.ollamaThinkByEffort[effort];
+}
+
+export function createOllamaChatRequest(body, route, {
+  maxBytes = MAX_RESPONSE_BYTES, allowTools = false, toolCodec,
+} = {}) {
+  requestAssert(typeof allowTools === "boolean" && onlyKeys(body, REQUEST_KEYS) && validName(route?.upstreamModel) &&
+    !route.upstreamModel.endsWith(":local") &&
+    (body.instructions === undefined || body.instructions === null || typeof body.instructions === "string") &&
+    (body.stream === undefined || typeof body.stream === "boolean") &&
+    (body.previous_response_id === undefined || body.previous_response_id === null) &&
+    (body.truncation === undefined || body.truncation === "disabled") &&
+    (body.background === undefined || body.background === false) &&
+    (body.store === undefined || typeof body.store === "boolean") &&
+    (body.parallel_tool_calls === undefined || typeof body.parallel_tool_calls === "boolean") &&
+    (body.request_country === undefined || body.request_country === null ||
+      (typeof body.request_country === "string" && body.request_country.length === 2 &&
+        /^[A-Z]{2}$/u.test(body.request_country))) &&
+    (body.include === undefined || (Array.isArray(body.include) && body.include.length === 0)));
+  if (body.reasoning !== undefined && body.reasoning !== null) {
+    requestAssert(onlyKeys(body.reasoning, ["effort", "summary"]) &&
+      (body.reasoning.summary === undefined || [null, "none", "auto", "concise", "detailed"].includes(body.reasoning.summary)));
+  }
+  if (body.stream_options !== undefined && body.stream_options !== null) {
+    requestAssert(onlyKeys(body.stream_options, ["reasoning_summary_delivery"]) &&
+      (body.stream_options.reasoning_summary_delivery === undefined ||
+        body.stream_options.reasoning_summary_delivery === "sequential_cutoff"));
+  }
+  if (body.text !== undefined) {
+    requestAssert(onlyKeys(body.text, ["format", "verbosity"]) &&
+      (body.text.format === undefined || (onlyKeys(body.text.format, ["type"]) && body.text.format.type === "text")) &&
+      (body.text.verbosity === undefined || ["low", "medium", "high"].includes(body.text.verbosity)));
+  }
+  const options = {};
+  const contextWindow = route.model?.contextWindow;
+  if (contextWindow !== undefined) {
+    requestAssert(Number.isSafeInteger(contextWindow) && contextWindow > 0);
+    options.num_ctx = contextWindow;
+  }
+  if (body.max_output_tokens !== undefined) {
+    requestAssert(Number.isSafeInteger(body.max_output_tokens) && body.max_output_tokens > 0);
+    options.num_predict = body.max_output_tokens;
+  }
+  const tools = toolInventory(body, allowTools);
+  const advertised = selectTools(body.tool_choice, tools, allowTools);
+  const wireModel = allowTools ? route.ollamaWireModel : localName(route.upstreamModel);
+  requestAssert(allowTools ? isPinnedWireModel(wireModel) : validName(wireModel));
+  const messages = conversationMessages(body, tools, toolCodec);
+  // The native API cannot enforce a serial tool policy at generation time.
+  if (advertised.length > 0) {
+    if (messages[0].role === "system") messages[0].content += `\n\n${SERIAL_TOOL_INSTRUCTIONS}`;
+    else messages.unshift({ role: "system", content: SERIAL_TOOL_INSTRUCTIONS });
+  }
+  const encoded = Buffer.from(JSON.stringify({
+    // The source selector prevents Ollama from sending a local alias to its cloud.
+    model: wireModel,
+    messages,
+    stream: body.stream === true,
+    think: ollamaThinking(body, route),
+    truncate: false,
+    shift: false,
+    ...(advertised.length > 0 ? { tools: advertised } : {}),
+    ...(Object.keys(options).length === 0 ? {} : { options }),
+  }));
+  requestAssert(Number.isSafeInteger(maxBytes) && maxBytes > 0 && encoded.length <= maxBytes);
+  return encoded;
+}
+
+function parseCheckedJson(source, { maxDepth, maxNodes, keyCheck, containerCheck, assert }) {
+  const frames = [];
+  const keySuffix = /[ \t\r\n]*:[ \t\r\n]*/uy;
+  let nodes = 0;
+  for (const match of source.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\]]/gsu)) {
+    const token = match[0];
+    if (token === "{" || token === "[") {
+      assert(frames.length < maxDepth && ++nodes <= maxNodes, frames);
+      containerCheck?.(token, match.index, frames);
+      frames.push({ index: match.index, keys: token === "{" ? new Set() : undefined });
+    } else if (token === "}" || token === "]") {
+      assert(frames.length > 0 && Boolean(frames.at(-1).keys) === (token === "}"), frames);
+      frames.pop();
+    } else {
+      keySuffix.lastIndex = match.index + token.length;
+      if (!keySuffix.test(source)) continue;
+      const frame = frames.at(-1);
+      const key = JSON.parse(token);
+      assert(frame?.keys && !frame.keys.has(key) && ++nodes <= maxNodes, frames);
+      keyCheck?.(key, keySuffix.lastIndex, frames.length, frame);
+      frame.keys.add(key);
+    }
+  }
+  return JSON.parse(source);
+}
+
+function validateArguments(value, assert) {
+  assert(isObject(value));
+  const pending = [value];
+  let nodes = 0;
+  while (pending.length > 0) {
+    const entry = pending.pop();
+    assert(++nodes <= MAX_ARGUMENT_NODES);
+    if (entry !== null && typeof entry === "object") {
+      for (const child of Object.values(entry)) pending.push(child);
+    } else if (typeof entry === "number") {
+      assert(Number.isFinite(entry) && (!Number.isInteger(entry) || Number.isSafeInteger(entry)));
+    }
+  }
+}
+
+function parseToolArguments(source) {
+  try {
+    const value = parseCheckedJson(source, { maxDepth: MAX_ARGUMENT_DEPTH, maxNodes: MAX_ARGUMENT_NODES, assert: requestAssert });
+    validateArguments(value, requestAssert);
+    return value;
+  } catch {
+    requestAssert(false);
+  }
+}
+
+function parseOllamaJson(source, allowToolCalls) {
+  // Text frames have only an envelope and scalar message. The tool profile
+  // permits nested arguments while still rejecting duplicate keys before parse.
+  let messageStart;
+  let toolCallsStart;
+  const inToolCalls = (frames) => toolCallsStart !== undefined && frames[2]?.index === toolCallsStart;
+  try {
+    return parseCheckedJson(source, {
+      maxDepth: allowToolCalls ? MAX_ARGUMENT_DEPTH + 5 : 2,
+      maxNodes: allowToolCalls ? MAX_ARGUMENT_NODES + 32 : RESPONSE_KEYS.length + 5,
+      assert(condition, frames) {
+        if (!condition && inToolCalls(frames)) toolCallAssert(false);
+        responseAssert(condition);
+      },
+      containerCheck(token, index, frames) {
+        if (frames.length < 2) responseAssert(token === "{");
+        else if (frames.length === 2) responseAssert(index === toolCallsStart);
+        else responseAssert(inToolCalls(frames));
+      },
+      keyCheck(key, valueStart, depth, frame) {
+        if (depth === 1) {
+          responseAssert(frame.keys.size < RESPONSE_KEYS.length);
+          if (key === "message") messageStart = valueStart;
+        } else if (frame.index === messageStart) {
+          if (key === "tool_calls" && source[valueStart] === "[" && !allowToolCalls) {
+            // Abort before decoding any tool name, function argument or nested value.
+            throw ollamaResponseError("OLLAMA_TOOL_OUTPUT_UNSUPPORTED", "Ollama returned tool output without authority");
+          }
+          if (key === "tool_calls" && allowToolCalls) toolCallsStart = valueStart;
+          responseAssert(frame.keys.size < (allowToolCalls ? 4 : 3));
+        } else if (depth === 2) {
+          responseAssert(frame.keys.size < 3);
+        }
+      },
+    });
+  } catch (error) {
+    if (error instanceof ResponseTransformError && error.code !== "UPSTREAM_RESPONSE_ERROR") throw error;
+    throw new ResponseTransformError("The Ollama response is invalid JSON");
+  }
+}
+
+function readChunk(source, wireModel, toolCodec) {
+  const allowToolCalls = isPinnedWireModel(wireModel) && toolCodec?.allowedWireNames instanceof Set &&
+    toolCodec.allowedWireNames.size > 0 && toolCodec.maxAuthorizedCalls >= 1;
+  const value = parseOllamaJson(source, allowToolCalls);
+  if (onlyKeys(value, ["error", "status"]) && typeof value.error === "string" &&
+    (value.status === undefined || (Number.isInteger(value.status) && value.status >= 400 && value.status <= 599))) {
+    throw ollamaResponseError("OLLAMA_GENERATION_FAILED", "Ollama reported a generation failure");
+  }
+  responseAssert(onlyKeys(value, RESPONSE_KEYS) && value.model === wireModel &&
+    typeof value.created_at === "string" && Number.isFinite(Date.parse(value.created_at)) &&
+    typeof value.done === "boolean" &&
+    (value.done ? ["stop", "length"].includes(value.done_reason) : value.done_reason === undefined) &&
+    onlyKeys(value.message, ["role", "content", "thinking", "tool_calls"]) && value.message.role === "assistant" &&
+    typeof value.message.content === "string" &&
+    (value.message.thinking === undefined || typeof value.message.thinking === "string"));
+  if (value.message.tool_calls !== undefined) {
+    responseAssert(allowToolCalls);
+    toolCallAssert(Array.isArray(value.message.tool_calls) && value.message.tool_calls.length > 0);
+    assertSingleToolCall(value.message.tool_calls.length === 1);
+    const call = value.message.tool_calls[0];
+    toolCallAssert(onlyKeys(call, ["id", "function"]) &&
+      (call.id === undefined || (validName(call.id) && call.id.length <= 256)) &&
+      onlyKeys(call.function, ["index", "name", "arguments"]) && call.function.index === 0 &&
+      toolName(call.function.name));
+    if (!toolCodec.allowedWireNames.has(call.function.name) || toolCodec.historyOnlyWireNames?.has(call.function.name)) {
+      throw ollamaResponseError("OLLAMA_TOOL_CALL_NOT_ADVERTISED", "Ollama called a function outside the current inventory");
+    }
+    validateArguments(call.function.arguments, toolCallAssert);
+    const args = JSON.stringify(call.function.arguments);
+    toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES);
+    return { value, call: {
+      type: "function_call",
+      id: syntheticId("fc"),
+      call_id: syntheticId("call"),
+      name: call.function.name,
+      arguments: args,
+      status: "completed",
+    } };
+  }
+  return { value };
+}
+
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function terminalUsage(value, thinkingReported) {
+  const input = value.prompt_eval_count;
+  const output = value.eval_count;
+  const cached = value.prompt_eval_cached_count;
+  if (!count(input) || !count(output) || !count(input + output)) return null;
+  return {
+    input_tokens: input,
+    input_tokens_details: count(cached) && cached <= input ? { cached_tokens: cached } : null,
+    output_tokens: output,
+    output_tokens_details: thinkingReported ? null : { reasoning_tokens: 0 },
+    total_tokens: input + output,
+  };
+}
+
+function publishMetrics(value, status, usage, { onProjectedResponse, onGenerationDuration }) {
+  try { onProjectedResponse?.(status, usage); } catch { /* Observation cannot affect inference. */ }
+  const duration = value.eval_duration;
+  if (!usage?.output_tokens || !Number.isSafeInteger(duration) || duration < NANOSECONDS_PER_MILLISECOND ||
+    duration > TOKEN_GENERATION_MAX_DURATION_MS * NANOSECONDS_PER_MILLISECOND) return;
+  const milliseconds = Math.round(duration / NANOSECONDS_PER_MILLISECOND);
+  if (!isTokenGenerationDuration(milliseconds)) return;
+  try { onGenerationDuration?.(milliseconds); } catch { /* Observation cannot affect inference. */ }
+}
+
+function publishProgressSample(message, hasToolCall, onProgressSample) {
+  if (!onProgressSample) return;
+  const hasThinking = Boolean(message.thinking);
+  const hasContent = message.content.length > 0;
+  if (!hasToolCall && !hasThinking && !hasContent) return;
+  const phase = hasToolCall ? "tool_call" : hasContent ? "responding" : "thinking";
+  // Measure the decoded UTF-8 text rather than frame count. Frame boundaries
+  // are independent of tokenization, and tool arguments stay out of progress.
+  const outputBytes = Buffer.byteLength(message.content) + (hasThinking ? Buffer.byteLength(message.thinking) : 0);
+  try {
+    onProgressSample({
+      phase,
+      outputBytes,
+      ...(hasThinking ? { thinkingDelta: message.thinking } : {}),
+    });
+  } catch { /* Observation cannot affect inference. */ }
+}
+
+function responseState(model, upstreamModel, reasoningEffort, ollamaWireModel) {
+  if (!validName(model) || !validName(upstreamModel)) throw new TypeError("The Ollama route requires exact model names");
+  if (!OLLAMA_REASONING_EFFORTS.includes(reasoningEffort)) throw new TypeError("The Ollama route requires a valid reasoning effort");
+  if (ollamaWireModel !== undefined && !isPinnedWireModel(ollamaWireModel)) {
+    throw new TypeError("The Ollama tool route requires a pinned local model");
+  }
+  return {
+    id: syntheticId("resp"),
+    itemId: syntheticId("msg"),
+    model,
+    wireModel: ollamaWireModel ?? localName(upstreamModel),
+    reasoningEffort,
+    created_at: Math.floor(Date.now() / 1000),
+  };
+}
+
+function textPart(text) {
+  return { type: "output_text", text, annotations: [], logprobs: [] };
+}
+
+function outputMessage(state, status, content) {
+  return { id: state.itemId, type: "message", status, role: "assistant", content };
+}
+
+function envelope(state, status, text, usage = null, call) {
+  const output = status === "in_progress" || (call && text.length === 0)
+    ? [] : [outputMessage(state, status, [textPart(text)])];
+  if (call) output.push(call);
+  return {
+    id: state.id,
+    object: "response",
+    created_at: state.created_at,
+    status,
+    error: null,
+    incomplete_details: status === "incomplete" ? { reason: "max_output_tokens" } : null,
+    model: state.model,
+    output,
+    parallel_tool_calls: false,
+    tool_choice: "none",
+    tools: [],
+    reasoning: { effort: state.reasoningEffort, summary: null },
+    text: { format: { type: "text" } },
+    store: false,
+    usage,
+  };
+}
+
+function decode(decoder, chunk, stream = false) {
+  try {
+    return decoder.decode(chunk, { stream });
+  } catch {
+    throw new ResponseTransformError("The Ollama response is invalid UTF-8");
+  }
+}
+
+function terminalStatus(value) {
+  return value.done_reason === "length" ? "incomplete" : "completed";
+}
+
+function projectTerminalCall(call, value, { toolCodec, requireToolCall }) {
+  responseAssert(typeof requireToolCall === "boolean");
+  if (call && value.done_reason === "length") {
+    throw ollamaResponseError("OLLAMA_TOOL_CALL_TRUNCATED", "Ollama reached the output limit while returning a function call");
+  }
+  if (requireToolCall && !call) {
+    throw ollamaResponseError("OLLAMA_REQUIRED_TOOL_NOT_CALLED", "Ollama did not return the required function call");
+  }
+  if (!call) return undefined;
+  // The synthetic JSON and SSE lifecycle share one public call identity.
+  try {
+    return rewriteResponseFunctionCalls({ output: [call] }, toolCodec).output[0];
+  } catch {
+    throw new ResponseTransformError("The Ollama function call could not be normalized");
+  }
+}
+
+export function transformOllamaChatJson(buffer, {
+  model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
+  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration,
+} = {}) {
+  responseAssert(Buffer.isBuffer(buffer) && buffer.length <= maxBytes);
+  const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
+  const { value, call } = readChunk(decode(new TextDecoder("utf-8", { fatal: true }), buffer), state.wireModel, toolCodec);
+  responseAssert(value.done);
+  const publicCall = projectTerminalCall(call, value, { toolCodec, requireToolCall });
+  const status = terminalStatus(value);
+  const usage = terminalUsage(value, Boolean(value.message.thinking));
+  const result = Buffer.from(JSON.stringify(envelope(state, status, value.message.content, usage, publicCall)));
+  publishMetrics(value, status, usage, { onProjectedResponse, onGenerationDuration });
+  return result;
+}
+
+/** Ollama emits NDJSON; produce the Responses lifecycle upon clean EOF. */
+export function createOllamaChatSseTransformer({
+  model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
+  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration, onProgressSample,
+} = {}) {
+  const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const text = [];
+  let buffered = "";
+  let bufferedBytes = 0;
+  let receivedBytes = 0;
+  let started = false;
+  let messageStarted = false;
+  let ended = false;
+  let failed = false;
+  let terminal;
+  let toolCall;
+  let thinkingReported = false;
+  let sequence = 0;
+  const address = { item_id: state.itemId, output_index: 0, content_index: 0 };
+  const event = (type, fields) => Buffer.from(
+    `event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: sequence++, ...fields })}\n\n`,
+  );
+  function begin(output) {
+    if (started) return;
+    started = true;
+    const response = envelope(state, "in_progress", "");
+    output.push(
+      event("response.created", { response }),
+      event("response.in_progress", { response }),
+    );
+  }
+  function beginMessage(output) {
+    if (messageStarted) return;
+    messageStarted = true;
+    output.push(
+      event("response.output_item.added", {
+        output_index: 0, item: outputMessage(state, "in_progress", []),
+      }),
+      event("response.content_part.added", { ...address, part: textPart("") }),
+    );
+  }
+  function appendText(output, delta) {
+    if (delta.length === 0) return;
+    beginMessage(output);
+    text.push(delta);
+    output.push(event("response.output_text.delta", { ...address, delta, logprobs: [] }));
+  }
+  function processLine(line, output) {
+    responseAssert(Buffer.byteLength(line) <= MAX_NDJSON_LINE_BYTES);
+    if (/^[ \t\r]*$/u.test(line)) return;
+    responseAssert(terminal === undefined);
+    const { value, call } = readChunk(line, state.wireModel, toolCodec);
+    if (call) {
+      assertSingleToolCall(toolCall === undefined);
+      toolCall = call;
+    }
+    thinkingReported ||= Boolean(value.message.thinking);
+    if (value.done) {
+      // Do not publish executable calls or terminal text, status and usage
+      // until the transport ends.
+      terminal = value;
+      return;
+    }
+    begin(output);
+    appendText(output, value.message.content);
+    publishProgressSample(value.message, call !== undefined, onProgressSample);
+  }
+  function push(chunk) {
+    responseAssert(!failed && !ended);
+    try {
+      responseAssert(Buffer.isBuffer(chunk));
+      receivedBytes += chunk.length;
+      responseAssert(receivedBytes <= maxBytes);
+      const decoded = decode(decoder, chunk, true);
+      const output = [];
+      let start = 0;
+      for (let end = decoded.indexOf("\n"); end >= 0; end = decoded.indexOf("\n", start)) {
+        processLine(buffered + decoded.slice(start, end), output);
+        buffered = "";
+        bufferedBytes = 0;
+        start = end + 1;
+      }
+      const tail = decoded.slice(start);
+      buffered += tail;
+      bufferedBytes += Buffer.byteLength(tail);
+      responseAssert(bufferedBytes <= MAX_NDJSON_LINE_BYTES);
+      return output;
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }
+  function finish() {
+    responseAssert(!failed && !ended);
+    let publicCall;
+    try {
+      decode(decoder);
+      if (terminal === undefined) {
+        throw ollamaResponseError("OLLAMA_STREAM_INCOMPLETE", "Ollama ended the stream before a final response");
+      }
+      responseAssert(/^[ \t\r]*$/u.test(buffered));
+      publicCall = projectTerminalCall(toolCall, terminal, { toolCodec, requireToolCall });
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+    const output = [];
+    begin(output);
+    appendText(output, terminal.message.content);
+    const fullText = text.join("");
+    const status = terminalStatus(terminal);
+    const usage = terminalUsage(terminal, thinkingReported);
+    const response = envelope(state, status, fullText, usage, publicCall);
+    if (response.output[0]?.type === "message") {
+      beginMessage(output);
+      output.push(
+        event("response.output_text.done", { ...address, text: fullText, logprobs: [] }),
+        event("response.content_part.done", { ...address, part: textPart(fullText) }),
+        event("response.output_item.done", { output_index: 0, item: response.output[0] }),
+      );
+    }
+    if (publicCall) {
+      const outputIndex = messageStarted ? 1 : 0;
+      const callAddress = { item_id: publicCall.id, output_index: outputIndex };
+      output.push(
+        event("response.output_item.added", {
+          output_index: outputIndex, item: { ...publicCall, arguments: "", status: "in_progress" },
+        }),
+        event("response.function_call_arguments.delta", { ...callAddress, delta: publicCall.arguments }),
+        event("response.function_call_arguments.done", { ...callAddress, arguments: publicCall.arguments }),
+        event("response.output_item.done", { output_index: outputIndex, item: publicCall }),
+      );
+    }
+    output.push(event(`response.${status}`, { response }));
+    ended = true;
+    publishMetrics(terminal, status, usage, { onProjectedResponse, onGenerationDuration });
+    return output;
+  }
+  return Object.freeze({ push, finish, hasTerminalEvent: () => ended });
+}

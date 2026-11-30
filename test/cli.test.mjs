@@ -37,7 +37,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
     await readFile(path.join(projectDirectory, "package.json"), "utf8"),
   );
   assert.equal(packageMetadata.name, "pickermux");
-  assert.equal(packageMetadata.version, "0.41.2");
+  assert.equal(packageMetadata.version, "0.52.1");
   assert.equal(packageMetadata.license, "MIT");
 
   for (const entryPoint of ["pickermux.mjs", "lmstudio-picker.mjs"]) {
@@ -49,7 +49,9 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
       );
       assert.match(stdout, /PickerMux/u);
       assert.match(stdout, /CODEX_BINARY overrides discovery for this command/u);
-      assert.match(stdout, /Setup and install automatically certify tool-capable providers/u);
+      assert.match(stdout, /Ollama discovery reads the model's reported reasoning settings from \/api\/show/u);
+      assert.match(stdout, /Setup and install automatically certify eligible providers/u);
+      assert.match(stdout, /Ollama certification runs only when explicitly requested/u);
       assert.match(stdout, /Certified external models receive sandbox-recovery guidance/u);
       assert.match(stdout, /Native Guardian reviews can consume authenticated compacted LM Studio context/u);
       assert.match(stdout, /Automatic review sends that context to OpenAI/u);
@@ -83,7 +85,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
         [path.join(projectDirectory, "bin", entryPoint), versionArgument],
         { encoding: "utf8" },
       );
-      assert.equal(stdout, "pickermux 0.41.2\n");
+      assert.equal(stdout, "pickermux 0.52.1\n");
     }
   }
 });

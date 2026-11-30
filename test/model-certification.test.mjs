@@ -680,3 +680,77 @@ test("store validation fails closed for corrupt or unsupported receipts", async 
   await writeFile(storePath, "{not-json\n", { mode: 0o600 });
   await assert.rejects(readCertificationStore(storePath), /Failed to parse/u);
 });
+
+test("Ollama Direct receipts require reviewed identity and bind the exact local model", async (t) => {
+  const { storePath } = await fixture(t);
+  const ollama = subject({
+    providerKind: "ollama-chat",
+    providerId: "ollama",
+    publicModelId: "ollama/gemma3:4b",
+    upstreamModelId: "gemma3:4b",
+    baseUrl: "http://127.0.0.1:11434",
+  });
+  await assert.rejects(
+    recordPassedCertification(storePath, ollama, allGates()),
+    /no reviewed tool protocol identity/u,
+  );
+  const store = await readCertificationStore(storePath);
+  assert.deepEqual(store.receipts, {});
+  store.receipts[ollama.publicModelId] = {
+    fingerprint: computeCertificationFingerprint(ollama),
+    passedAt: "2026-01-01T00:00:00.000Z",
+    gates: allGates({ toolSearch: true }),
+  };
+  assert.equal(evaluateModelCertification(store, ollama).status, "missing");
+  assert.equal(evaluateEfficientFidelityCertification(store, ollama).status, "missing");
+
+  const reviewed = {
+    ...ollama,
+    capabilities: {
+      ollamaToolProtocol: "pickermux-ollama-chat-tools-v1",
+      ollamaModelDigest: `sha256:${"1".repeat(64)}`,
+      ollamaVersion: "0.40.18",
+    },
+  };
+  const receipt = await recordPassedCertification(storePath, reviewed, allGates());
+  const reviewedStore = await readCertificationStore(storePath);
+  assert.equal(evaluateModelCertification(reviewedStore, reviewed).status, "valid");
+  assert.equal(evaluateEfficientFidelityCertification(reviewedStore, reviewed).status, "missing");
+  for (const capabilities of [
+    { ...reviewed.capabilities, ollamaModelDigest: `sha256:${"2".repeat(64)}` },
+    { ...reviewed.capabilities, ollamaVersion: "0.40.19" },
+  ]) {
+    assert.equal(evaluateModelCertification(reviewedStore, { ...reviewed, capabilities }).status, "stale");
+  }
+  await assert.rejects(
+    recordPassedEfficientFidelityCertification(storePath, reviewed, { toolSearch: true }),
+    /requires a reviewed provider tool protocol/u,
+  );
+  const forgedSearchReceipt = { ...receipt, gates: allGates({ toolSearch: true }) };
+  reviewedStore.receipts[reviewed.publicModelId] = forgedSearchReceipt;
+  assert.equal(evaluateModelCertification(reviewedStore, reviewed).status, "missing");
+});
+
+test("an admitted Direct route can require the exact receipt fingerprint", async (t) => {
+  const { storePath } = await fixture(t);
+  const model = subject();
+  const receipt = await recordPassedCertification(storePath, model, allGates());
+  const route = { requiresDirectReceipt: true, requiredDirectFingerprint: receipt.fingerprint };
+  await assertModelCertificationRequestAllowed(storePath, model.publicModelId, route);
+
+  await recordPassedCertification(storePath, { ...model, contextWindow: 65_536 }, allGates());
+  await assert.rejects(
+    assertModelCertificationRequestAllowed(storePath, model.publicModelId, route),
+    /no active direct certification receipt/u,
+  );
+  for (const invalid of [
+    { requiredDirectFingerprint: receipt.fingerprint },
+    { ...route, certificationRequest: true },
+    { ...route, requiredDirectFingerprint: receipt.fingerprint + "\n" },
+  ]) {
+    await assert.rejects(
+      assertModelCertificationRequestAllowed(storePath, model.publicModelId, invalid),
+      /requires an ordinary Direct receipt check and an exact fingerprint/u,
+    );
+  }
+});

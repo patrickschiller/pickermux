@@ -13,6 +13,50 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.52.1": [
+    "- Switch between LM Studio through `/v1` and local Ollama through native `/api/chat` in **Config → Local provider**. The Ollama CLI with `ollama serve` works by itself.",
+    "- Select the reasoning controls reported by each Ollama model. Eligible models on Ollama 0.40.18 or newer can earn Direct tool access through **Certify models…**. Codex executes tools and owns approvals.",
+    "- Follow the current request in **Ollama activity** with its phase, elapsed time, approximate live output tokens and tokens per second. Choose **Show thinking** while the menu is open to view the thinking the model streams.",
+    "- Compare input and output tokens for the last request and since reset. When available, completed Ollama requests show provider-reported counts and measured generation speed.",
+    "- Guide certified Ollama models to emit one tool call at a time and wait for Codex to supply each result. Report specific Ollama stream errors for multiple, unadvertised, invalid or truncated calls and incomplete streams.",
+    "- Update the app and installed backend. Existing matching Direct receipts can be reused.",
+  ],
+  "0.52.0": [
+    "- Follow the current Ollama request’s phase and elapsed time, with approximate live output tokens and tokens per second.",
+    "- Choose **Show thinking** in **Ollama activity** to display the thinking Ollama supplies while this menu is open.",
+    "- Use **Token usage** for Ollama’s reported counts and measured generation speed after the request. Update the app and installed backend for live activity.",
+  ],
+  "0.51.1": [
+    "- Accept larger function inventories on certified Ollama routes within the existing request-size bounds.",
+    "- Accept valid Codex `request_country` metadata and leave it out of Ollama requests.",
+    "- Clarify `OLLAMA_REQUEST_UNSUPPORTED` for requests rejected before generation. Existing matching Direct receipts can be reused.",
+  ],
+  "0.51.0": [
+    "- Certify eligible local models from Ollama 0.40.18 or newer for Direct tools in Codex.",
+    "- With Codex fully quit, choose **Certify models…** or run `pickermux certify --model 'ollama/MODEL:TAG'`. Ollama certification starts only after this explicit action.",
+    "- Send certified tool traffic to the exact local model digest over `/api/chat`. Codex executes tools and controls approvals.",
+  ],
+  "0.50.3": [
+    "- Continue Ollama text chats when Codex Desktop adds open or selected Page context on a later turn.",
+    "- Keep the recognized Page records outside the Ollama request. Actual tool history and forced tool choices remain blocked on text routes.",
+    "- Upgrade the app and installed backend, fully quit Codex, refresh the picker, then reopen Codex.",
+  ],
+  "0.50.2": [
+    "- Select each Ollama model’s reported reasoning settings in Codex. PickerMux sends the matching native thinking setting over `/api/chat`.",
+    "- For a model with an on/off thinking control, choose **High** for **Thinking on (Ollama)**. The Ollama route supports text chat.",
+    "- Distinguish `OLLAMA_GENERATION_FAILED` from `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` when an Ollama response starts with HTTP 200.",
+    "- Upgrade the app and its installed backend, fully quit Codex, refresh the picker, then reopen Codex.",
+  ],
+  "0.50.1": [
+    "- Restore a verified paused PickerMux setup from Config → Local provider when its historical alias and CLI receipt are missing.",
+    "- Confirm the Ollama preset to restore the local picker and activate Ollama in the same operation.",
+  ],
+  "0.50.0": [
+    "- Review and switch between the LM Studio and Ollama local presets from PickerMux’s Config window with Codex fully closed.",
+    "- Route allowlisted local Ollama text models through native `/api/chat`. Start Ollama Desktop or use the standalone `ollama serve` command.",
+    "- Compare input and output token proportions and exact counts for the latest request and since reset. Ollama shows generation speed, and LM Studio shows the whole-request rate.",
+    "- Upgrade both PickerMux.app and the installed backend to use the new provider and status controls.",
+  ],
   "0.41.2": [
     "- Fix the immediate LM Studio `invalid_union` error for `input` when Codex 0.171 attempts to send a native `configuration_update` history item.",
     "- Publish LM Studio picker entries with request-level reasoning effort. Codex filters those control items from the outgoing copy of saved history. Matching model certifications and compaction identity remain valid.",

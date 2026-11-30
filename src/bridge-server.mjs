@@ -1,8 +1,13 @@
 import http from "node:http";
 
+import { readLimitedBody } from "./body-codec.mjs";
 import { hasDisallowedOrigin, isExpectedHost } from "./header-policy.mjs";
 import { createLiveProxy, createResponsesProxy, createWebSearchProxy } from "./responses-proxy.mjs";
 import { LIVE_CONTRACT_VERSION, LIVE_PATH } from "./live-wire.mjs";
+import {
+  createOllamaLiveTracker, OLLAMA_LIVE_CONTRACT_VERSION, OLLAMA_LIVE_MAX_REQUEST_BYTES, OLLAMA_LIVE_PATH,
+  parseOllamaLiveRequest,
+} from "./ollama-live.mjs";
 import { WEB_SEARCH_CONTRACT_VERSION, WEB_SEARCH_PATH } from "./web-search-wire.mjs";
 import { createTokenPerformanceTelemetry, createTokenUsageTelemetry } from "./token-usage.mjs";
 
@@ -58,6 +63,41 @@ function writeJson(response, statusCode, value, extraHeaders = {}) {
 
 function writeRouteError(response, statusCode, code, message) {
   writeJson(response, statusCode, { error: { code, message } });
+}
+
+function hasOllamaRoute(registry) {
+  try {
+    const models = registry.externalModels;
+    return Array.isArray(models) && models.some(({ id }) => registry.resolve(id)?.providerKind === "ollama-chat");
+  } catch {
+    return false;
+  }
+}
+
+async function readOllamaProgressRequest(request, response) {
+  const encoding = request.headers["content-encoding"];
+  const contentType = request.headers["content-type"];
+  if ((encoding !== undefined && encoding !== "identity") ||
+    typeof contentType !== "string" || !/^application\/json(?:\s*;\s*charset=utf-8)?$/iu.test(contentType)) {
+    writeRouteError(response, 415, "OLLAMA_PROGRESS_UNSUPPORTED_MEDIA", "Ollama progress requires an uncompressed JSON request");
+    return null;
+  }
+  if (Number(request.headers["content-length"]) > OLLAMA_LIVE_MAX_REQUEST_BYTES) {
+    writeRouteError(response, 413, "BODY_TOO_LARGE", "The request body is too large");
+    return null;
+  }
+  let payload;
+  try {
+    payload = parseOllamaLiveRequest(await readLimitedBody(request, { maxBytes: OLLAMA_LIVE_MAX_REQUEST_BYTES }));
+  } catch (error) {
+    if (error?.code === "BODY_TOO_LARGE") {
+      writeRouteError(response, 413, "BODY_TOO_LARGE", "The request body is too large");
+      return null;
+    }
+  }
+  if (request.aborted || response.destroyed) return null;
+  if (!payload) writeRouteError(response, 400, "OLLAMA_PROGRESS_INVALID_REQUEST", "The Ollama progress request is invalid");
+  return payload;
 }
 
 function publicCompatibilityState(compatibilityGate) {
@@ -286,6 +326,7 @@ export function createBridgeServer({
   }
   const tokenUsageTelemetry = tokenUsageStore ?? createTokenUsageTelemetry();
   const tokenPerformanceTelemetry = createTokenPerformanceTelemetry();
+  const ollamaLive = instanceId === null ? undefined : createOllamaLiveTracker();
   const certificationPendingGateActive =
     typeof externalRequestGate === "function";
   const captureTextOnlyCompaction = (event) => {
@@ -306,6 +347,7 @@ export function createBridgeServer({
     compactionSecret: capabilityToken,
     externalRequestGate,
     onTextOnlyCompaction: captureTextOnlyCompaction,
+    onOllamaProgressStart: ollamaLive?.begin,
     onTokenUsage: (providerId, usage) => {
       tokenPerformanceTelemetry.record(providerId, usage);
       return tokenUsageTelemetry.record(providerId, usage);
@@ -358,6 +400,18 @@ export function createBridgeServer({
       return;
     }
 
+    if (path === OLLAMA_LIVE_PATH) {
+      if (!ollamaLive || !hasOllamaRoute(registry) || request.url !== `${basePath}${OLLAMA_LIVE_PATH}`) {
+        writeRouteError(response, 404, "NOT_FOUND", "Endpoint not found");
+      } else if (request.method !== "POST") {
+        writeRouteError(response, 405, "METHOD_NOT_ALLOWED", "Method not allowed");
+      } else {
+        const payload = await readOllamaProgressRequest(request, response);
+        if (payload) writeJson(response, 200, { instanceId, progress: ollamaLive.snapshot(payload) });
+      }
+      return;
+    }
+
     if (request.method === "GET" && path === "/health") {
       const compatibility = publicCompatibilityState(compatibilityGate);
       const textOnlyContext = textOnlyContextTelemetry.snapshot();
@@ -376,6 +430,7 @@ export function createBridgeServer({
         instanceId,
         tokenUsage,
         tokenPerformance: tokenPerformanceTelemetry.snapshot(),
+        ...(ollamaLive && hasOllamaRoute(registry) ? { ollamaLiveContractVersion: OLLAMA_LIVE_CONTRACT_VERSION } : {}),
         ...(certificationPendingGateActive
           ? {
               certificationPendingGateVersion:
@@ -429,6 +484,7 @@ export function createBridgeServer({
   });
 
   wrapLoopbackListen(server);
+  if (ollamaLive) server.once("close", ollamaLive.close);
   server.on("upgrade", (_request, socket) => {
     const body = "WebSocket transport is not supported\n";
     socket.end(

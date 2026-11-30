@@ -703,6 +703,114 @@ test("0.41.2 offers the LM Studio compatibility fix as a verified DMG update fro
   });
 });
 
+test("0.50.0 offers local provider presets and usage telemetry as a verified DMG update", async (t) => {
+  const version = "0.50.0";
+  const tag = `v${version}`;
+  const value = await fixture(t, version);
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /LM Studio and Ollama local presets/u);
+  assert.match(body, /\/api\/chat.*ollama serve/u);
+  assert.match(body, /generation speed.*whole-request rate/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+
+  const downloadUrl = `https://github.com/patrickschiller/pickermux/releases/download/${tag}/${PICKERMUX_DMG_ASSET}`;
+  const release = {
+    tag_name: tag, draft: false, prerelease: false, body,
+    assets: [{ name: PICKERMUX_DMG_ASSET, browser_download_url: downloadUrl }],
+  };
+  assert.deepEqual(await checkForCompanionUpdate({
+    currentVersion: "0.41.2", fetchImpl: async () => Response.json(release),
+  }), {
+    status: "available", distribution: "dmg", currentVersion: "0.41.2", targetVersion: version,
+    assets: { [PICKERMUX_DMG_ASSET]: downloadUrl }, diskImageSha256: result.sha256,
+  });
+});
+
+test("0.50.2 release notes describe the reported Ollama reasoning choices", async (t) => {
+  const value = await fixture(t, "0.50.2");
+  const tag = "v0.50.2";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /reported reasoning settings in Codex/u);
+  assert.match(body, /native thinking setting over `\/api\/chat`/u);
+  assert.match(body, /\*\*High\*\* for \*\*Thinking on \(Ollama\)\*\*/u);
+  assert.match(body, /OLLAMA_GENERATION_FAILED.*OLLAMA_TOOL_OUTPUT_UNSUPPORTED.*HTTP 200/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
+test("0.50.3 release notes describe Ollama follow-ups without forwarding Page data", async (t) => {
+  const value = await fixture(t, "0.50.3");
+  const tag = "v0.50.3";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /Ollama text chats when Codex Desktop adds open or selected Page context/u);
+  assert.match(body, /Page records outside the Ollama request/u);
+  assert.match(body, /Actual tool history and forced tool choices remain blocked/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
+test("0.51.0 offers digest-bound Ollama Direct tools as a verified DMG update", async (t) => {
+  const version = "0.51.0";
+  const tag = `v${version}`;
+  const value = await fixture(t, version);
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /Ollama 0\.40\.18 or newer for Direct tools/u);
+  assert.match(body, /Certify models.*pickermux certify --model/u);
+  assert.match(body, /exact local model digest over `\/api\/chat`/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+
+  const downloadUrl = `https://github.com/patrickschiller/pickermux/releases/download/${tag}/${PICKERMUX_DMG_ASSET}`;
+  const release = {
+    tag_name: tag, draft: false, prerelease: false, body,
+    assets: [{ name: PICKERMUX_DMG_ASSET, browser_download_url: downloadUrl }],
+  };
+  assert.deepEqual(await checkForCompanionUpdate({
+    currentVersion: "0.50.3", fetchImpl: async () => Response.json(release),
+  }), {
+    status: "available", distribution: "dmg", currentVersion: "0.50.3", targetVersion: version,
+    assets: { [PICKERMUX_DMG_ASSET]: downloadUrl }, diskImageSha256: result.sha256,
+  });
+});
+
+test("0.51.1 release notes describe Ollama request compatibility and retained receipts", async (t) => {
+  const value = await fixture(t, "0.51.1");
+  const tag = "v0.51.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /larger function inventories.*existing request-size bounds/u);
+  assert.match(body, /request_country.*out of Ollama requests/u);
+  assert.match(body, /OLLAMA_REQUEST_UNSUPPORTED.*Direct receipts can be reused/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
+test("0.52.0 release notes distinguish live Ollama estimates and reported usage", async (t) => {
+  const value = await fixture(t, "0.52.0");
+  const tag = "v0.52.0";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /approximate live output tokens and tokens per second/u);
+  assert.match(body, /Show thinking.*while this menu is open/u);
+  assert.match(body, /reported counts and measured generation speed after the request/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
+test("0.52.1 release notes describe the first public Ollama release and stream fixes", async (t) => {
+  const value = await fixture(t, "0.52.1");
+  const tag = "v0.52.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /LM Studio through `\/v1`.*Ollama through native `\/api\/chat`.*`ollama serve`/u);
+  assert.match(body, /reasoning controls.*Direct tool access.*Codex executes tools/u);
+  assert.match(body, /Ollama activity.*approximate live output tokens and tokens per second.*Show thinking/u);
+  assert.match(body, /provider-reported counts and measured generation speed/u);
+  assert.match(body, /one tool call at a time.*wait for Codex to supply each result/u);
+  assert.match(body, /specific Ollama stream errors.*incomplete streams/u);
+  assert.match(body, /matching Direct receipts can be reused/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

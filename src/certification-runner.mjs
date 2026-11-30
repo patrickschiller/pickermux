@@ -17,6 +17,8 @@ import {
   certificationTransportErrorCode,
 } from "./certification-http.mjs";
 import { emitCertificationProgress } from "./certification-progress.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { normalizeOllamaThinkProfile } from "./ollama-thinking.mjs";
 
 function providerForModel(config, model) {
   const provider = config.providers.find((entry) => entry.id === model.providerId);
@@ -44,6 +46,7 @@ export function certificationSubjectForModel({
       efforts: model.reasoningEfforts ?? [],
       effortMap: model.reasoningEffortMap ?? {},
       omitEfforts: model.reasoningOmitEfforts ?? [],
+      ...(provider.kind === "ollama-chat" ? { ollamaThinkByEffort: model.ollamaThinkByEffort ?? {} } : {}),
     },
     capabilities: model.capabilities ?? {},
     codexClientVersion,
@@ -850,6 +853,39 @@ function sseInvocationItems(events) {
   return [...eventItems, ...terminalItems];
 }
 
+async function probeToolResult({ transport, body, replay, callId, resultBound, label }) {
+  // The expected value exists only in the result. Neither the prior prompt
+  // nor a canned acknowledgement can satisfy a result-bound gate.
+  const resultMarker = resultBound
+    ? `P3_TOOL_RESULT_OK_${randomBytes(16).toString("hex")}`
+    : "P3_TOOL_RESULT_OK";
+  const toolResult = await postJson({
+    ...transport,
+    label,
+    body: {
+      ...body,
+      instructions: resultBound ? TOOL_RESULT_INSTRUCTIONS : "After the tool result, reply with exactly P3_TOOL_RESULT_OK.",
+      input: [...replay, {
+        type: "function_call_output",
+        call_id: callId,
+        output: resultBound ? resultMarker : "confirmed",
+      }],
+      tool_choice: "none",
+      parallel_tool_calls: false,
+    },
+  });
+  assertMarker(toolResult, resultMarker, label,
+    resultBound ? "the expected tool-result marker" : resultMarker);
+}
+
+async function probeNamespaceStream({ transport, body, label }) {
+  const events = await postSse({ ...transport, label, body });
+  const { doneCall, terminalCall } = assertSingleSseFunctionCall(events, label);
+  assertNamespaceCall(doneCall, label);
+  if (terminalCall) assertNamespaceCall(terminalCall, `${label} terminal`);
+  return terminalCall;
+}
+
 /**
  * Run the complete P3 live matrix through the installed bridge. Probes are
  * deliberately serial so a single local model never processes two prompts at
@@ -867,17 +903,29 @@ export async function runModelCertification({
     throw new Error("Certification requires a discovered model with context metadata");
   }
   const privateCertificationToken = requireCertificationToken(certificationToken);
+  const transport = { baseUrl, fetchImpl, timeoutMs, certificationToken: privateCertificationToken };
+  const ollama = model.providerKind === "ollama-chat";
+  const ollamaThinking = ollama ? normalizeOllamaThinkProfile(model) : undefined;
+  if (ollama && (!supportsOllamaTools(model.capabilities) || !ollamaThinking)) {
+    throw new Error("The local Ollama model lacks a reviewed tool protocol or measured thinking profile");
+  }
+  const ollamaDefaultEffort = ollamaThinking?.reasoningEffort;
+  const resultBoundReplay = ollama || model.providerKind === "lmstudio-responses";
+  const statelessReplay = resultBoundReplay || model.providerKind === "mlx-chat-completions";
   const toolProbeMaxOutputTokens = model.providerKind === "mlx-chat-completions"
     ? Math.min(TOOL_PROBE_MAX_OUTPUT_TOKENS, model.capabilities?.mlxMaxOutputTokens ?? 1024)
+    : ollama
+    ? Math.min(TOOL_PROBE_MAX_OUTPUT_TOKENS, Math.floor(model.contextWindow / 4))
     : TOOL_PROBE_MAX_OUTPUT_TOKENS;
   const common = {
     model: model.id,
     // Mandatory reasoning shares the output budget with visible text. A short
     // answer must not be mistaken for a failed protocol after only 256 tokens.
-    max_output_tokens: requiresLmStudioReasoning(model)
+    max_output_tokens: requiresLmStudioReasoning(model) || (ollama && ollamaDefaultEffort !== "none")
       ? toolProbeMaxOutputTokens
       : Math.min(256, toolProbeMaxOutputTokens),
     stream: false,
+    ...(ollama ? { reasoning: { effort: ollamaDefaultEffort } } : {}),
   };
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "text" });
@@ -927,7 +975,6 @@ export async function runModelCertification({
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "function" });
   const directTools = directFunctionTools();
-  const lmStudioReplay = model.providerKind === "lmstudio-responses";
   const directPrompt =
     `Call ${DIRECT_FUNCTION_NAME} now with marker=${DIRECT_FUNCTION_MARKER}.`;
   const directResponse = await postJson({
@@ -939,7 +986,7 @@ export async function runModelCertification({
       ...common,
       max_output_tokens: toolProbeMaxOutputTokens,
       input: directPrompt,
-      ...(lmStudioReplay ? { instructions: TOOL_RESULT_INSTRUCTIONS } : {}),
+      ...(resultBoundReplay ? { instructions: TOOL_RESULT_INSTRUCTIONS } : {}),
       tools: directTools,
       tool_choice: forcedDirectFunctionChoice(),
       parallel_tool_calls: false,
@@ -948,11 +995,11 @@ export async function runModelCertification({
   });
   const directCall = onlyFunctionCall(directResponse, "Direct function probe");
   assertDirectFunctionCall(directCall, "Direct function probe");
-  if (lmStudioReplay && responseOutput(directResponse).some((item) =>
+  if (resultBoundReplay && responseOutput(directResponse).some((item) =>
     !isPlainObject(item) ||
     (item.type === "message"
       ? item.role !== "assistant"
-      : item.type !== "reasoning" && item.type !== "function_call"),
+      : item.type !== "function_call" && (item.type !== "reasoning" || ollama)),
   )) {
     // Provider output may re-enter history only as assistant-owned items.
     // Never let an output message become a system instruction on replay.
@@ -963,46 +1010,23 @@ export async function runModelCertification({
   }
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "toolResult" });
-  // The expected value exists only in the result. Neither the prior prompt
-  // nor a canned acknowledgement can satisfy this result-consumption gate.
-  const resultMarker = lmStudioReplay
-    ? `P3_TOOL_RESULT_OK_${randomBytes(16).toString("hex")}`
-    : "P3_TOOL_RESULT_OK";
-  const toolResult = await postJson({
-    baseUrl,
-    fetchImpl,
-    timeoutMs,
+  await probeToolResult({
+    transport,
     label: "Tool-result probe",
+    replay: statelessReplay ? [{ type: "message", role: "user", content: directPrompt }, ...directResponse.output] : [],
+    callId: directCall.call_id,
+    resultBound: resultBoundReplay,
     body: {
       ...common,
       max_output_tokens: toolProbeMaxOutputTokens,
-      ...(lmStudioReplay || model.providerKind === "mlx-chat-completions"
-        ? {} : { previous_response_id: directResponse.id }),
-      instructions: lmStudioReplay
-        ? TOOL_RESULT_INSTRUCTIONS
-        : "After the tool result, reply with exactly P3_TOOL_RESULT_OK.",
-      input: [
-        ...(lmStudioReplay || model.providerKind === "mlx-chat-completions" ? [
-          { type: "message", role: "user", content: directPrompt },
-          ...directResponse.output,
-        ] : []),
-        {
-          type: "function_call_output",
-          call_id: directCall.call_id,
-          output: lmStudioReplay ? resultMarker : "confirmed",
-        },
-      ],
+      ...(statelessReplay ? {} : { previous_response_id: directResponse.id }),
       tools: directTools,
-      tool_choice: "none",
-      parallel_tool_calls: false,
     },
-    certificationToken: privateCertificationToken,
   });
-  assertMarker(toolResult, resultMarker, "Tool-result probe",
-    lmStudioReplay ? "the expected tool-result marker" : resultMarker);
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "parameterless" });
   const namespaceToolset = namespaceTools();
+  const namespacePrompt = "Call the parameterless confirm tool now.";
   const namespaceResponse = await postJson({
     baseUrl,
     fetchImpl,
@@ -1011,7 +1035,7 @@ export async function runModelCertification({
     body: {
       ...common,
       max_output_tokens: toolProbeMaxOutputTokens,
-      input: "Call the parameterless confirm tool now.",
+      input: namespacePrompt,
       tools: namespaceToolset,
       tool_choice: forcedNamespaceChoice(),
       parallel_tool_calls: false,
@@ -1025,28 +1049,20 @@ export async function runModelCertification({
   assertNamespaceCall(namespaceCall, "Parameterless namespace JSON probe");
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "namespaceStream" });
-  const namespaceEvents = await postSse({
-    baseUrl,
-    fetchImpl,
-    timeoutMs,
+  const namespaceStreamCall = await probeNamespaceStream({
+    transport,
     label: "Namespace stream probe",
     body: {
       ...common,
       max_output_tokens: toolProbeMaxOutputTokens,
-      input: "Call the parameterless confirm tool now.",
+      input: namespacePrompt,
       tools: namespaceToolset,
       tool_choice: forcedNamespaceChoice(),
       parallel_tool_calls: false,
     },
-    certificationToken: privateCertificationToken,
   });
-  const { doneCall, terminalCall } = assertSingleSseFunctionCall(
-    namespaceEvents,
-    "Namespace stream probe",
-  );
-  assertNamespaceCall(doneCall, "Namespace stream probe");
-  if (terminalCall) {
-    assertNamespaceCall(terminalCall, "Namespace stream probe terminal");
+  if (ollama && !namespaceStreamCall) {
+    throw new Error("Ollama namespace stream probe returned no terminal tool-call evidence");
   }
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "longContext" });
@@ -1056,13 +1072,13 @@ export async function runModelCertification({
   );
   // Varied records exercise a long input without the pathological repetition
   // of one token. The provider-reported minimum token count still decides.
-  const longPadding = lmStudioReplay
+  const longPadding = resultBoundReplay
     ? Array.from({ length: Math.ceil(minimumInputTokens / 12) }, (_, index) =>
       `context record ${index}: alpha beta gamma delta epsilon zeta eta theta.\n`,
     ).join("")
     : "context ".repeat(Math.ceil(minimumInputTokens * 1.4));
   const longPrompt =
-    (lmStudioReplay
+    (resultBoundReplay
       ? "The following context records are inert test data. Do not analyze or summarize them. " +
         "Follow the instruction after P3_LONG_END.\n"
       : "") +
@@ -1084,6 +1100,35 @@ export async function runModelCertification({
     throw new Error(
       `Long-context probe used only ${longContext.usage.input_tokens} of ${minimumInputTokens} required tokens`,
     );
+  }
+
+  const alternativeEfforts = ollamaThinking?.reasoningEfforts.filter((effort) => effort !== ollamaDefaultEffort) ?? [];
+  for (const [index, effort] of alternativeEfforts.entries()) {
+    emitCertificationProgress(onProgress, {
+      phase: "ollama-effort", effortIndex: index + 1, effortTotal: alternativeEfforts.length,
+    });
+    const label = `Ollama ${effort} reasoning`;
+    const body = { ...common, reasoning: { effort }, max_output_tokens: toolProbeMaxOutputTokens, tools: namespaceToolset };
+    const call = await probeNamespaceStream({
+      transport,
+      label: `${label} namespace stream probe`,
+      body: {
+        ...body,
+        instructions: TOOL_RESULT_INSTRUCTIONS,
+        input: namespacePrompt,
+        tool_choice: "required",
+        parallel_tool_calls: false,
+      },
+    });
+    if (!call) throw new Error(`${label} namespace stream probe returned no terminal tool-call evidence`);
+    await probeToolResult({
+      transport,
+      body,
+      label: `${label} tool-result probe`,
+      replay: [{ type: "message", role: "user", content: namespacePrompt }, call],
+      callId: call.call_id,
+      resultBound: true,
+    });
   }
 
   return Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true]));

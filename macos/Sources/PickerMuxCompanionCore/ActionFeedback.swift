@@ -29,6 +29,9 @@ public func companionActionResultMessage(_ result: CompanionResult, action: Comp
   case .lmStudioDefaultPreview: return "LM Studio model setup is ready for confirmation."
   case .lmStudioDefaultApply:
     return "LM Studio models are enabled. Fully quit and reopen Codex to load them in the model picker."
+  case .localProviderSettings: return "Local provider settings loaded."
+  case .localProviderPreview: return "The local provider is ready for review."
+  case .localProviderApply: return "Local provider configured. Reopen Codex to load its models."
   case .integrationDeactivate:
     return "PickerMux was turned off. Fully quit and reopen Codex to load its native picker. The app and PickerMux configuration remain installed."
   case .configurationPreview: return "Setup reviewed. Turn on Use PickerMux in Codex to install and activate it."

@@ -6,8 +6,8 @@ an external prerequisite. Earlier CLI archive releases remain available at
 their immutable version-pinned URLs. PickerMux is not published to npm.
 
 The maintainer tested the 0.30.0 candidate and authorized PR merge, tagging,
-and publication on 6 October 2026. The commands below use the 0.41.2 candidate;
-every production signing and verification gate still applies.
+and publication on 6 October 2026. The commands below use the 0.52.1 candidate.
+Every production signing and verification gate still applies.
 
 ## Preflight
 
@@ -46,7 +46,7 @@ https://github.com/patrickschiller/pickermux/releases/latest/download/PickerMux-
 The release tag still makes a download immutable:
 
 ```text
-https://github.com/patrickschiller/pickermux/releases/download/v0.41.2/PickerMux-macos-universal.dmg
+https://github.com/patrickschiller/pickermux/releases/download/v0.52.1/PickerMux-macos-universal.dmg
 ```
 
 The build retains its versioned DMG, app archive, backend manifest, companion
@@ -69,15 +69,18 @@ key available to `codesign`; the profile must already be usable by `notarytool`.
 Use fresh output directories, since the tools refuse to replace existing ones:
 
 ```bash
-node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.41.2
-node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.41.2 --output /tmp/pickermux-public-0.41.2 --tag v0.41.2
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.41.2 --tag v0.41.2
+node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.52.1
+node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.52.1 --output /tmp/pickermux-public-0.52.1 --tag v0.52.1
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.52.1 --tag v0.52.1
 ```
 
 The release builder signs and notarizes the app and DMG separately, staples
 accepted tickets, assesses both with Gatekeeper, and validates the mounted
-image read-only. Staging copies the final DMG bytes under the stable public
-filename and checks version, production signing status, format, manifest and
+image read-only. If `hdiutil create` reports that the resource is busy, the
+builder retries with a fresh image path in its private work directory.
+The builder verifies the image's internal checksum without the system cache.
+Staging copies the final DMG bytes under the stable public filename and checks
+version, production signing status, format, manifest and
 checksum correspondence. Its output contains exactly the DMG,
 `release-notes.md`, and `SHA256SUMS`. The latter two files are internal and
 must not be uploaded as release assets.
@@ -112,7 +115,9 @@ The tag workflow in `.github/workflows/release.yml` performs these gates:
    generated notes file. An existing release is refused; assets are never
    replaced with `--clobber`.
 
-The separately dispatched signing job in `companion.yml` remains useful for
+The hosted development DMG check in `companion.yml` uses an Intel macOS 26
+runner and still verifies both architecture slices. The separately dispatched
+signing job in the same workflow remains useful for
 reviewing a signed candidate before tagging. It does not publish a Release.
 Do not enable automation with a missing runner or environment, or substitute
 an unsigned hosted build. Signing credentials can remain entirely on a
@@ -121,8 +126,8 @@ maintainer's Mac when using the local production route.
 After the exact approved commit is on main and all gates are ready:
 
 ```bash
-git tag -a v0.41.2 -m "PickerMux v0.41.2"
-git push origin v0.41.2
+git tag -a v0.52.1 -m "PickerMux v0.52.1"
+git push origin v0.52.1
 ```
 
 Watch the workflow through publication. If a candidate is wrong, fix the
@@ -146,10 +151,10 @@ production signing requirements above remain mandatory.
    replace its assets.
 
 ```bash
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.41.2 --tag v0.41.2
-gh release create v0.41.2 /tmp/pickermux-public-0.41.2/PickerMux-macos-universal.dmg \
-  --verify-tag --title "PickerMux v0.41.2" \
-  --notes-file /tmp/pickermux-public-0.41.2/release-notes.md
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.52.1 --tag v0.52.1
+gh release create v0.52.1 /tmp/pickermux-public-0.52.1/PickerMux-macos-universal.dmg \
+  --verify-tag --title "PickerMux v0.52.1" \
+  --notes-file /tmp/pickermux-public-0.52.1/release-notes.md
 ```
 
 Complete the independent public-download verification below before announcing
@@ -178,6 +183,92 @@ pinned backend upgrades through the existing setup transaction, preserving
 installed provider settings. Cancellation and failed activation must retain
 usable prior state; ordinary removal and deactivation continue using the
 validated installed backend.
+
+## 0.52.1 Ollama tool-stream acceptance
+
+Verify the DMG update from 0.52.0 with an existing matching Direct receipt.
+Offline checks cover the serial-call instruction on ordinary tool-bearing
+requests and fixed errors for multiple, unadvertised, invalid or truncated
+calls and incomplete streams. Verify an invalid response emits no executable
+tool call and its diagnostic contains no upstream content. In an authorized
+test installation, run a task that needs two read-only operations and
+confirm Codex returns each result before the model requests the next tool.
+
+## 0.52.0 Ollama live activity acceptance
+
+In an authorized test installation, update both the app and installed
+backend. Run a local Ollama request long enough to open the menu while it is
+generating. Check the phase, elapsed time and approximate live count and
+rate. Check the reported counts and measured output speed once the request
+finishes. Try an Ollama reasoning setting that emits thinking text and
+confirm it appears only after you enable **Show thinking**. Close and reopen
+the menu during a request to verify the switch starts off and old thinking
+is cleared. Repeat with a cancelled request. Verify that normal status and
+saved usage contain no thinking content.
+
+## 0.51.1 Ollama request compatibility acceptance
+
+Verify the DMG update from 0.51.0 and reuse a matching Direct receipt.
+Offline fixtures should exercise a certified request with more than 256
+functions within the existing byte bounds and a valid `request_country`
+value. Verify that PickerMux validates function definitions and omits the
+country metadata from Ollama's request. Malformed requests still fail before
+inference with a fixed diagnostic.
+
+## 0.51.0 Ollama Direct tool acceptance
+
+Verify the DMG update from 0.50.3. In an authorized test installation, confirm
+that adding an Ollama preset leaves its eligible models available for text
+and awaits the explicit certification action. With Ollama 0.40.18 or newer
+and Codex fully quit, certify a local tool-capable model. Reopen Codex and
+use that model to read a synthetic test file in a test project. Verify the
+tool result makes it into the next model reply and Codex applies its usual
+permission rules.
+
+Offline checks cover request-local function declarations, streamed and
+non-streamed call validation, matching history, and receipt binding. Check
+the complete matrix at the default reasoning effort and the streamed call
+and result replay at every other offered effort. Verify the digest-qualified
+Ollama request and rejection of invalid tool choices, unexpected calls,
+stale receipts, and unsupported Ollama versions. Confirm that the text
+route still works on the earlier supported Ollama versions.
+
+## 0.50.3 Ollama follow-up acceptance
+
+Verify the DMG update from 0.50.2. With the refreshed picker, select an
+Ollama model and send two short text turns in one chat with a synthetic
+Page open or selected. Verify that the second response completes. The
+offline request fixture must show that recognized Page records are absent
+from the Ollama request and that real tool history and forced tool choices
+still fail before provider inference.
+
+## 0.50.2 Ollama reasoning acceptance
+
+Verify the DMG update from 0.50.1. Upgrade the app and backend, fully quit
+Codex, refresh the picker, and reopen Codex. For a local model with on/off
+thinking, compare **None** and **High** with the controls Ollama reports.
+When a local model reports supported named levels, verify that the picker
+displays those levels and sends the selected value. Check the default against
+the model’s reported default and verify the conservative selection for a
+model with missing or unusable thinking metadata. Send a short text prompt
+for each tested setting and check the reply and token usage.
+
+## 0.50.0 local provider and token display acceptance
+
+Verify the DMG update from 0.41.2. With the updated app and backend, use
+**Config → Local provider** with Codex fully closed. Test first installation
+with Ollama and switching an existing LM Studio installation to Ollama and
+back. Verify the confirmation, retained preset settings, selected provider’s
+models, and availability of native Codex models after restart. Exercise
+cancelled review and failed provider discovery with an eligible installation.
+
+Send a short Ollama text prompt through Codex once with Ollama Desktop and
+once with `ollama serve` on its own, using an exact installed local tag. Check
+the input and output portions against reported counts, including accumulated
+totals, and compare **Output speed** with Ollama’s terminal generation
+measurement. Send an LM Studio request and confirm the menu labels its
+timing **Request rate** for the full provider request. Verify that timing
+clears and totals persist after a bridge restart.
 
 ## 0.41.2 LM Studio reasoning-effort acceptance
 

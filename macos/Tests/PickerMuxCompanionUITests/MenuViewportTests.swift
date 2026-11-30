@@ -1,7 +1,8 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
-import PickerMuxCompanionCore
+@testable import PickerMuxCompanionCore
 @testable import PickerMuxCompanion
 
 @MainActor
@@ -93,12 +94,14 @@ final class MenuViewportTests: XCTestCase {
     XCTAssertLessThanOrEqual(contentSize.width, host.frame.width)
   }
 
-  func testStackedTokenSummariesFitLongProviderIdsAndLargestCounts() throws {
+  func testTokenCardsFitLongProviderIdsAndLargestCounts() throws {
     let maximum = 9_007_199_254_740_991
+    let input = maximum / 2 + 1
+    let output = maximum / 2
     let provider: [String: Any] = [
       "providerId": String(repeating: "a", count: 127), "requests": 2, "unavailableRequests": 0,
-      "last": ["status": "available", "inputTokens": maximum, "outputTokens": 0, "totalTokens": maximum],
-      "totals": ["inputTokens": maximum, "outputTokens": 0, "totalTokens": maximum],
+      "last": ["status": "available", "inputTokens": input, "outputTokens": output, "totalTokens": maximum],
+      "totals": ["inputTokens": input, "outputTokens": output, "totalTokens": maximum],
     ]
     let snapshot = try menuSnapshot(providers: [provider])
     let measurements = Measurements()
@@ -109,10 +112,10 @@ final class MenuViewportTests: XCTestCase {
     let size = try XCTUnwrap(measurements.contentSize)
     XCTAssertLessThanOrEqual(size.width, 320)
     XCTAssertGreaterThan(size.height, 100)
-    XCTAssertLessThan(size.height, 600)
+    XCTAssertLessThan(size.height, 280)
   }
 
-  func testOutputSpeedFitsTheExistingCompactTokenPanel() throws {
+  func testOutputSpeedFitsInACompactTokenCard() throws {
     let performance: [String: Any] = ["schemaVersion": 1, "status": "available", "providers": [[
       "providerId": "lmstudio", "status": "available", "inputTokens": 14900,
       "outputTokens": 320, "totalTokens": 15220, "generationDurationMs": 1500,
@@ -126,10 +129,82 @@ final class MenuViewportTests: XCTestCase {
     let size = try XCTUnwrap(measurements.contentSize)
     XCTAssertLessThanOrEqual(size.width, 320)
     XCTAssertGreaterThan(size.height, 100)
-    XCTAssertLessThan(size.height, 600)
-    XCTAssertEqual(snapshot.tokenPerformance?.outputTokensPerSecond(for: try XCTUnwrap(snapshot.tokenUsage?.providers.first)), 320_000.0 / 1500)
-    XCTAssertEqual(CompanionPresentation.outputSpeedLabel, "Output speed")
-    XCTAssertFalse(CompanionPresentation.outputSpeedHelp.contains("Generation"))
+    XCTAssertLessThan(size.height, 280)
+    let provider = try XCTUnwrap(snapshot.tokenUsage?.providers.first)
+    let reading = try XCTUnwrap(TokenRateReading(provider: provider, snapshot: snapshot))
+    XCTAssertEqual(reading.rate, 320_000.0 / 1500)
+    XCTAssertEqual(reading.label, "Output speed")
+    XCTAssertTrue(reading.help.contains("excludes prompt processing"))
+  }
+
+  func testTokenCardsDistinguishOutputSpeedFromRequestRate() throws {
+    let providers: [[String: Any]] = [
+      [
+        "providerId": "ollama", "requests": 5, "unavailableRequests": 0,
+        "last": ["status": "available", "inputTokens": 1144, "outputTokens": 318, "totalTokens": 1462],
+        "totals": ["inputTokens": 15328, "outputTokens": 4838, "totalTokens": 20166],
+      ],
+      [
+        "providerId": "lmstudio", "requests": 3, "unavailableRequests": 0,
+        "last": ["status": "available", "inputTokens": 2089, "outputTokens": 168, "totalTokens": 2257],
+        "totals": ["inputTokens": 7696, "outputTokens": 2297, "totalTokens": 9993],
+      ],
+    ]
+    let performance: [String: Any] = ["schemaVersion": 1, "status": "available", "providers": [
+      ["providerId": "ollama", "status": "available", "inputTokens": 1144,
+       "outputTokens": 318, "totalTokens": 1462, "generationDurationMs": 7500],
+      ["providerId": "lmstudio", "status": "available", "inputTokens": 2089,
+       "outputTokens": 168, "totalTokens": 2257, "requestDurationMs": 8500],
+    ]]
+    let snapshot = try menuSnapshot(providers: providers, performance: performance)
+    let usage = try XCTUnwrap(snapshot.tokenUsage)
+    let readings = usage.providers.compactMap { TokenRateReading(provider: $0, snapshot: snapshot) }
+    XCTAssertEqual(readings.map(\.label), ["Output speed", "Request rate"])
+    XCTAssertEqual(readings.map(\.rate), [42.4, 168_000.0 / 8500])
+    XCTAssertTrue(readings[1].help.contains("including prompt processing and network transfer"))
+
+    for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+      let host = NSHostingView(rootView: TokenUsageView(snapshot: snapshot)
+        .frame(width: 292)
+        .padding(14)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .preferredColorScheme(appearance == .aqua ? .light : .dark))
+      host.appearance = NSAppearance(named: appearance)
+      settle(host)
+      XCTAssertEqual(host.fittingSize.width, 320, accuracy: 0.5)
+      XCTAssertGreaterThan(host.fittingSize.height, 300)
+      XCTAssertLessThan(host.fittingSize.height, 520)
+      if let directory = ProcessInfo.processInfo.environment["PICKERMUX_TOKEN_PREVIEW_DIR"] {
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let filename = appearance == .aqua ? "token-usage-light.png" : "token-usage-dark.png"
+        try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent(filename), options: .atomic)
+      }
+    }
+  }
+
+  func testLocalProviderEditorFitsTheConfigWindow() throws {
+    let controller = CompanionController(pollingEnabled: false, appVersion: "0.50.0")
+    controller.snapshot = try menuSnapshot(
+      actions: ["local-provider-preview", "local-provider-apply"],
+      providerStatus: .external, version: "0.50.0", localProviderStatus: .ollama, desktopStatus: "stopped")
+    let host = NSHostingView(rootView: LocalProviderConfigView(controller: controller)
+      .frame(width: 426)
+      .padding(16)
+      .background(Color(nsColor: .windowBackgroundColor))
+      .preferredColorScheme(.light))
+    host.appearance = NSAppearance(named: .aqua)
+    settle(host)
+    XCTAssertEqual(host.fittingSize.width, 458, accuracy: 0.5)
+    XCTAssertGreaterThan(host.fittingSize.height, 175)
+    XCTAssertLessThan(host.fittingSize.height, 375)
+    if let directory = ProcessInfo.processInfo.environment["PICKERMUX_TOKEN_PREVIEW_DIR"] {
+      let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: bitmap)
+      let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+      try png.write(to: URL(fileURLWithPath: directory).appendingPathComponent("local-provider-config.png"), options: .atomic)
+    }
   }
 
   func testOutputSpeedRequiresConcreteProviderRateButKeepsMeasuredZeroVisible() throws {
@@ -152,7 +227,7 @@ final class MenuViewportTests: XCTestCase {
     let unavailable = try menuSnapshot(providers: providers, performance: kolibriOnly)
     let lmStudio = try XCTUnwrap(CompanionPresentation.visibleTokenProviders(
       try XCTUnwrap(unavailable.tokenUsage).providers).first)
-    XCTAssertNil(CompanionPresentation.outputSpeed(for: lmStudio, in: unavailable))
+    XCTAssertNil(TokenRateReading(provider: lmStudio, snapshot: unavailable))
 
     let measuredZero: [String: Any] = ["schemaVersion": 1, "status": "available", "providers": [[
       "providerId": "lmstudio", "status": "available", "inputTokens": 120,
@@ -161,7 +236,7 @@ final class MenuViewportTests: XCTestCase {
     let zero = try menuSnapshot(providers: providers, performance: measuredZero)
     let zeroProvider = try XCTUnwrap(CompanionPresentation.visibleTokenProviders(
       try XCTUnwrap(zero.tokenUsage).providers).first)
-    XCTAssertEqual(CompanionPresentation.outputSpeed(for: zeroProvider, in: zero), 0)
+    XCTAssertEqual(TokenRateReading(provider: zeroProvider, snapshot: zero)?.rate, 0)
     XCTAssertGreaterThan(tokenUsageHeight(zero), tokenUsageHeight(unavailable) + 10)
   }
 
@@ -342,10 +417,47 @@ final class MenuViewportTests: XCTestCase {
     }
   }
 
+  func testOllamaThinkingClosesAndRevokesBeforeTheNextMenuPoll() async throws {
+    let sampled = expectation(description: "Open menu samples live progress")
+    let thinkingStarted = expectation(description: "Explicit selection requests thinking")
+    let revoked = expectation(description: "Closing revokes thinking after the outstanding request")
+    let executor = OllamaMenuExecutor(thinkingStarted: thinkingStarted, revoked: revoked)
+    let client = PickerMuxClient(executor: executor,
+      launcherResolver: { URL(fileURLWithPath: "/verified/installed/bin/pickermux.mjs") },
+      nodeResolver: { URL(fileURLWithPath: "/verified/node") })
+    let controller = CompanionController(pollingEnabled: false, client: client)
+    controller.snapshot = try menuSnapshot(providerStatus: .external, version: "0.52.0", localProviderStatus: .ollama)
+    let initialRequests = await executor.requests
+    XCTAssertEqual(initialRequests, [])
+    XCTAssertFalse(controller.displaysOllamaActivity)
+    let observer = controller.$ollamaLiveProgress.compactMap { $0 }.prefix(1).sink { _ in sampled.fulfill() }
+    defer { observer.cancel() }
+
+    controller.setMenuVisible(true)
+    await fulfillment(of: [sampled], timeout: 2)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    controller.setOllamaThinkingShown(true)
+    await fulfillment(of: [thinkingStarted], timeout: 2)
+
+    controller.setMenuVisible(false)
+    XCTAssertNil(controller.ollamaLiveProgress)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    XCTAssertFalse(controller.displaysOllamaActivity)
+    controller.setMenuVisible(true)
+    XCTAssertFalse(controller.showsOllamaThinking)
+    let beforeRevocation = await executor.requests
+    XCTAssertEqual(beforeRevocation, [false, true])
+    await executor.finishThinking()
+    await fulfillment(of: [revoked], timeout: 2)
+    XCTAssertNil(controller.ollamaLiveProgress?.request?.thinking)
+    controller.setMenuVisible(false)
+  }
+
   private func menuSnapshot(providers: [[String: Any]]? = nil, performance: [String: Any]? = nil,
                             actions: [String]? = nil,
                             providerStatus: ProviderConfigurationKind? = nil,
-                            version: String = "0.22.0") throws -> CompanionSnapshot {
+                            version: String = "0.22.0", localProviderStatus: LocalProviderStatus? = nil,
+                            desktopStatus: String = "running") throws -> CompanionSnapshot {
     let syntheticProvider: [String: Any] = [
       "providerId": "lmstudio", "requests": 8, "unavailableRequests": 0,
       "last": ["status": "available", "inputTokens": 14900, "outputTokens": 320, "totalTokens": 15220],
@@ -354,7 +466,7 @@ final class MenuViewportTests: XCTestCase {
     var fields: [String: Any] = [
       "schemaVersion": 1, "version": version, "state": "ready",
       "capabilities": ["integration-toggle-v1", "native-uninstall-v1", "token-usage-v2", "token-usage-reset-v1"],
-      "desktop": ["status": "running"], "installation": ["status": "installed"],
+      "desktop": ["status": desktopStatus], "installation": ["status": "installed"],
       "managedConfig": ["status": "installed"], "service": ["status": "running"],
       "compatibility": ["status": "compatible"], "accountCache": ["status": "ready"],
       "integration": ["status": "pickermux"], "recovery": ["status": "idle"], "issues": [],
@@ -370,6 +482,11 @@ final class MenuViewportTests: XCTestCase {
       fields["capabilities"] = ["integration-toggle-v1", "native-uninstall-v1",
         "native-only-lmstudio-setup-v1", "token-usage-v2", "token-usage-reset-v1"] +
         (performance == nil ? [] : ["token-performance-v1"])
+    }
+    if let localProviderStatus, var capabilities = fields["capabilities"] as? [String] {
+      fields["localProviderKind"] = localProviderStatus.rawValue
+      capabilities.insert("local-provider-setup-v1", at: 3)
+      fields["capabilities"] = capabilities
     }
     return try CompanionSnapshot.decode(JSONSerialization.data(withJSONObject: fields))
   }
@@ -476,5 +593,50 @@ private struct ContentProbe: Layout {
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
+
+
+private actor OllamaMenuExecutor: CompanionExecuting {
+  private let thinkingStarted: XCTestExpectation
+  private let revoked: XCTestExpectation
+  private(set) var requests: [Bool] = []
+  private var pendingThinking: CheckedContinuation<Void, Never>?
+
+  init(thinkingStarted: XCTestExpectation, revoked: XCTestExpectation) {
+    self.thinkingStarted = thinkingStarted
+    self.revoked = revoked
+  }
+
+  func run(executable: URL, arguments: [String], input: Data?, environment: [String: String], timeout: TimeInterval) async throws -> ProcessOutput {
+    guard arguments.suffix(2) == ["companion", "ollama-progress"], let input,
+          let request = try JSONSerialization.jsonObject(with: input) as? [String: Any],
+          let showsThinking = request["showThinking"] as? Bool else {
+      throw CompanionFailure.incompatibleProtocol
+    }
+    requests.append(showsThinking)
+    if showsThinking {
+      await withCheckedContinuation { continuation in
+        pendingThinking = continuation
+        thinkingStarted.fulfill()
+      }
+    } else if requests == [false, true, false] {
+      revoked.fulfill()
+    }
+    var row: [String: Any] = ["phase": "thinking", "elapsedMs": 1000]
+    if showsThinking {
+      row["thinking"] = "Synthetic thinking"
+      row["thinkingTruncated"] = false
+    }
+    let data = try JSONSerialization.data(withJSONObject: [
+      "schemaVersion": 1, "ok": true, "code": "OK",
+      "data": ["schemaVersion": 1, "activeRequests": 1, "request": row],
+    ])
+    return ProcessOutput(stdout: data, exitCode: 0)
+  }
+
+  func finishThinking() {
+    pendingThinking?.resume()
+    pendingThinking = nil
   }
 }

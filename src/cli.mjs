@@ -1,5 +1,6 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
 import { MLX_COMMANDS, runMlxCli } from "./mlx-cli.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
 
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -53,9 +54,15 @@ import { isCodexDesktopRunning, openCodexDesktop } from "./codex-desktop-state.m
 import { executeCompanionAction } from "./companion-actions.mjs";
 import { runCompanionCli } from "./companion-cli.mjs";
 import { loadCompanionServiceConfig, readCompanionPrivateFile, readCompanionServiceConfigSnapshot } from "./companion-config.mjs";
-import { CompanionControlError, COMPANION_UNINSTALL_CHANGES, collectCompanionStatus, createCompanionReadOnlyProbes } from "./companion-control.mjs";
+import { CompanionControlError, COMPANION_UNINSTALL_CHANGES, collectCompanionStatus, createCompanionReadOnlyProbes, readInstalledOllamaProgress } from "./companion-control.mjs";
 import { applyCompanionUpdate, checkForCompanionUpdate } from "./companion-update.mjs";
 import { BUNDLED_LMSTUDIO_CONFIG_FILE, previewBundledLmStudioSetup } from "./native-only-setup.mjs";
+import {
+  assertLocalProviderIntegration,
+  previewLocalProviderSetup,
+  readLocalProviderSettings,
+  RETAINED_LOCAL_PROVIDER_STATUS,
+} from "./local-provider-setup.mjs";
 import { createUsageStore, inventoryUsageStore, revalidateUsageStoreInventory, removeUsageStoreInventory } from "./usage-store.mjs";
 import { WEB_SEARCH_CONTRACT_VERSION } from "./web-search-wire.mjs";
 import {
@@ -190,9 +197,19 @@ const HISTORICAL_CHAT_RECOVERY_DOC =
 function usage() {
   return `PickerMux — Codex + external providers, one model picker
 
-Use local or remote models through LM Studio or an explicitly configured
-compatible Responses provider. LM Studio adds loaded-model discovery;
-other providers require a model allowlist. The local mlx-chat-completions provider
+Use local or remote models through LM Studio, a local Ollama server, or an explicitly
+configured compatible Responses provider. LM Studio adds loaded-model discovery;
+other providers require a model allowlist. The local ollama-chat provider uses
+Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
+Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
+Ollama discovery reads the model's reported reasoning settings from /api/show.
+Ollama Direct tools require Ollama 0.40.18 or newer, a reviewed local model identity, and explicit certification.
+Use certify --model SLUG or the companion's Certify models action with Codex closed.
+To reload those settings, fully quit Codex, refresh the picker, and reopen Codex.
+In the macOS companion, Config → Local provider reviews and switches the
+LM Studio and Ollama presets while Codex is closed.
+It can also review a retained paused setup whose historical alias is missing.
+The local mlx-chat-completions provider
 loads pinned HF snapshots without LM Studio; reviewed Kolibri tools require certification.
 Keep the configured MLX server running during bridge startup and certification.
 Other Chat Completions servers are not supported by this adapter.
@@ -217,6 +234,7 @@ Usage:
   pickermux doctor [--config PATH] [--live] [--json]
   pickermux status [--config PATH] [--json]
   pickermux companion status
+  pickermux companion ollama-progress  (one versioned JSON request on stdin)
   pickermux companion run  (one versioned JSON request on stdin)
   pickermux uninstall [--force] [--remove-cli | --purge [--restore-native]] [--json]
 
@@ -259,7 +277,8 @@ External models still require tool certification; search uses the native Codex b
 GPT-Live WebRTC bootstrap uses the native ChatGPT service; delegated tasks retain
 their selected model. Voice audio and startup context go to OpenAI. This requires
 account voice availability and a compatible Codex client; unknown schemas fail closed.
-Setup and install automatically certify tool-capable providers without a valid receipt.
+Setup and install automatically certify eligible providers without a valid receipt.
+Ollama certification runs only when explicitly requested.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
 Native Guardian reviews can consume authenticated compacted LM Studio context.
 Completed review streams retain known native metadata and timing events.
@@ -281,8 +300,9 @@ mlx-load requires the isolated, pinned mlx-lm environment and prints an allowlis
 provider stanza for your configuration; it never edits the active Codex configuration.
 --context-window N (1024–262144) and --max-output-tokens N (1–2048) bind the profile.
 Snapshots resolve to immutable HF revisions. Unreviewed repository Python is rejected.
-token-performance-v1 shows measured output generation tokens/s after a finalized
-MLX turn, excluding prefill/network time; timing is volatile and unavailable after restart.
+token-performance-v1 distinguishes Ollama/MLX output generation tokens/s
+from LM Studio's full request rate, which includes prefill and transport time.
+Timing measures finalized requests and is cleared by a bridge restart.
 Live tests can take several minutes per model. Keep configured models available and Codex fully closed.
 Progress is written to stderr; --json keeps stdout machine-readable.
 LM Studio context compaction uses one bounded summary request without tool schemas.
@@ -685,12 +705,17 @@ async function install({
   sourceRoot = projectRoot,
   integrationSwitchReceipt,
   reactivationReceipt,
+  recoverRetainedProvider = false,
   expectedServiceConfig,
   beforeConfigCommit = async () => {},
+  beforeServiceConfigCommit = beforeConfigCommit,
 }) {
   assertRuntimeCompressionSupport();
   assertPersistentCredentialSupport(config);
-  const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
+  const configurationPaths = {
+    configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory,
+    ...(recoverRetainedProvider ? { allowMissingHistoricalAlias: true } : {}),
+  };
   const existing = await getConfigStatus(configurationPaths);
   if (existing.installed) throw new Error(`PickerMux is already installed (${existing.status})`);
   if (!reactivationReceipt) {
@@ -748,7 +773,7 @@ async function install({
       installDirectory: paths.installDirectory,
       config,
       expectedServiceConfig,
-      beforeServiceConfigCommit: expectedServiceConfig === undefined ? undefined : beforeConfigCommit,
+      beforeServiceConfigCommit: expectedServiceConfig === undefined ? undefined : beforeServiceConfigCommit,
     });
     const assertActivationAllowed = async () => {
       await beforeConfigCommit();
@@ -972,13 +997,7 @@ async function refresh({
       catalogPath: stagingPath,
       codexPath,
     });
-    const selection = await reconcileSelectedCatalogModel({
-      config,
-      currentCatalog,
-      nextCatalog: built.catalog,
-      configPath: paths.configPath,
-      statePath: paths.statePath,
-    });
+    let selection;
     let servicePackage;
     let managedConfigUpdate;
     let registeredProviderIds = [];
@@ -989,6 +1008,16 @@ async function refresh({
         config,
         expectedServiceConfig,
         beforeServiceConfigCommit,
+      });
+      // The reviewed provider swap checks the full Codex bytes at the service
+      // commit boundary, before fallback selection can change those same bytes.
+      selection = await reconcileSelectedCatalogModel({
+        config,
+        currentConfig: rollbackConfig,
+        currentCatalog,
+        nextCatalog: built.catalog,
+        configPath: paths.configPath,
+        statePath: paths.statePath,
       });
       await writeCatalogAtomic(paths.catalogPath, built.catalog);
       await writeCompatibilityManifest(
@@ -1081,7 +1110,7 @@ async function refresh({
             : rollbackError;
         }
       }
-      if (selection.changed && typeof selection.rollback === "function") {
+      if (selection?.changed && typeof selection.rollback === "function") {
         try {
           await selection.rollback();
         } catch (rollbackError) {
@@ -1197,6 +1226,7 @@ async function serve({
         initialCatalog: mixedCatalog,
         catalogPath,
         registryController: registry,
+        codexClientVersion,
         discoverImpl(args) {
           return discoverBridgeModels({ ...args, credentialResolver });
         },
@@ -1262,6 +1292,7 @@ async function serve({
       publicModelId,
       certificationRequest,
       requiresDirectReceipt,
+      requiredDirectFingerprint,
       requiresEfficientFidelityReceipt,
     }) {
       return assertModelCertificationRequestAllowed(
@@ -1270,6 +1301,7 @@ async function serve({
         {
           certificationRequest,
           requiresDirectReceipt,
+          requiredDirectFingerprint,
           requiresEfficientFidelityReceipt,
         },
       );
@@ -1486,6 +1518,24 @@ function assertCertificationModelsAbsent(catalog, externalModels, modelIds) {
   }
 }
 
+function assertOllamaTextOnlyRecovery(config, catalog, externalModels, modelIds) {
+  const candidates = selectCertificationModels(externalModels, modelIds, {
+    label: "Ollama certification recovery",
+  });
+  for (const candidate of candidates) {
+    const provider = config.providers.find((entry) => entry.id === candidate.providerId);
+    const configured = provider?.models?.find((entry) => entry.slug === candidate.id);
+    if (provider?.kind !== "ollama-chat" || candidate.providerKind !== provider.kind ||
+      candidate.providerBaseUrl !== provider.baseUrl || !configured || configured.id !== candidate.upstreamId ||
+      configured.contextWindow !== candidate.contextWindow || supportsOllamaTools(candidate.capabilities)) {
+      throw new Error(
+        `Pending Ollama model ${candidate.id} no longer matches a text-only configuration; retry certification`,
+      );
+    }
+  }
+  assertCertificationModelsDeactivated(catalog, modelIds);
+}
+
 function assertCertificationPendingGate(refreshResult, label) {
   if (
     refreshResult?.certificationPendingGateVersion !==
@@ -1526,6 +1576,7 @@ export async function runCertificationTransaction({
   credentialResolver,
   targetModelIds,
   recoveryModelIds = [],
+  ollamaTextOnlyRecoveryModelIds = [],
   exactModelSet = false,
   directOnly = false,
   sourceRoot = projectRoot,
@@ -1548,10 +1599,12 @@ export async function runCertificationTransaction({
   if (typeof directOnly !== "boolean") {
     throw new TypeError("directOnly must be a boolean");
   }
-  if (!Array.isArray(targetModelIds) || !Array.isArray(recoveryModelIds)) {
+  if (!Array.isArray(targetModelIds) || !Array.isArray(recoveryModelIds) ||
+    !Array.isArray(ollamaTextOnlyRecoveryModelIds)) {
     throw new TypeError("Certification and recovery model ids must be arrays");
   }
-  const allIds = [...targetModelIds, ...recoveryModelIds];
+  const recoveredPending = [...recoveryModelIds, ...ollamaTextOnlyRecoveryModelIds];
+  const allIds = [...targetModelIds, ...recoveredPending];
   if (
     allIds.some((modelId) => typeof modelId !== "string" || !modelId) ||
     new Set(allIds).size !== allIds.length
@@ -1561,8 +1614,8 @@ export async function runCertificationTransaction({
   if (allIds.length === 0) {
     throw new Error("Certification requires a model or pending recovery target");
   }
-  const recoveryAttempted = recoveryModelIds.length > 0;
-  let recoveryCleared = recoveryModelIds.length === 0;
+  const recoveryAttempted = recoveredPending.length > 0;
+  let recoveryCleared = !recoveryAttempted;
   let targetPendingAtStart = false;
   let deactivationAttempted = false;
   let deactivationStaged = false;
@@ -1575,6 +1628,9 @@ export async function runCertificationTransaction({
     targetPendingAtStart = targetModelIds.some((modelId) =>
       pendingAtStart.includes(modelId),
     );
+    if (ollamaTextOnlyRecoveryModelIds.some((modelId) => !pendingAtStart.includes(modelId))) {
+      throw new Error("Ollama text-only recovery requires a pending certification deactivation");
+    }
     const authorityRefresh = assertCertificationPendingGate(
       await refreshImpl({ config, paths, codexPath, sourceRoot }),
       "Certification authority refresh",
@@ -1585,23 +1641,24 @@ export async function runCertificationTransaction({
         label: "Certification authority refresh",
       });
     }
-    if (recoveryModelIds.length > 0) {
+    if (recoveryAttempted) {
       const authorityCatalog = await readCatalogImpl(paths.catalogPath);
       assertCertificationModelsAbsent(
         authorityCatalog,
         authorityRefresh.externalModels,
         recoveryModelIds,
       );
-      await clearDeactivationImpl(
-        paths.certificationPath,
-        recoveryModelIds,
-      );
+      if (ollamaTextOnlyRecoveryModelIds.length > 0) {
+        assertOllamaTextOnlyRecovery(config, authorityCatalog, authorityRefresh.externalModels, ollamaTextOnlyRecoveryModelIds);
+        await clearDeactivationImpl(paths.certificationPath, ollamaTextOnlyRecoveryModelIds, { discardReceipts: true });
+      }
+      if (recoveryModelIds.length > 0) await clearDeactivationImpl(paths.certificationPath, recoveryModelIds);
       recoveryCleared = true;
     }
     if (targetModelIds.length === 0) {
       return {
         certified: [],
-        recoveredPending: [...recoveryModelIds],
+        recoveredPending,
         refreshed: authorityRefresh,
         restartRequired: true,
       };
@@ -1810,7 +1867,7 @@ export async function runCertificationTransaction({
     );
     return {
       certified: completed,
-      recoveredPending: [...recoveryModelIds],
+      recoveredPending,
       refreshed,
       restartRequired: true,
     };
@@ -1881,9 +1938,8 @@ export async function certify({
   if (directOnly && onlyUncertified) {
     throw new Error("directOnly cannot reuse existing certification receipts");
   }
-  const textOnlyProviders = new Set((config.providers ?? [])
-    .filter((provider) => provider.kind === "mlx-chat-completions")
-    .map((provider) => provider.id));
+  const providerKinds = new Map((config.providers ?? [])
+    .map((provider) => [provider.id, provider.kind]));
   const [managedConfig, service, runtime] = await Promise.all([
     configStatusImpl({ configPath: paths.configPath, statePath: paths.statePath }),
     serviceStatusImpl({
@@ -1901,13 +1957,24 @@ export async function certify({
     discoverImpl({ config, credentialResolver }),
     listPendingImpl(paths.certificationPath),
   ]);
-  const isTextOnly = (entry) => textOnlyProviders.has(entry.providerId) && !supportsMlxTools(entry.capabilities);
+  const isTextOnly = (entry) => {
+    const kind = providerKinds.get(entry.providerId);
+    return (kind === "ollama-chat" && !supportsOllamaTools(entry.capabilities)) ||
+      (kind === "mlx-chat-completions" && !supportsMlxTools(entry.capabilities));
+  };
   const textOnly = discovery.models.filter(isTextOnly);
-  if (!all && textOnly.some((entry) => entry.id === model)) {
-    throw new Error("The local MLX model has no reviewed tool protocol; upgrade its server before certification");
+  const ollamaTextOnlyRecoveryModelIds = onlyUncertified ? [] : textOnly.filter((entry) =>
+    (all || entry.id === model) && pendingModelIds.includes(entry.id) &&
+    providerKinds.get(entry.providerId) === "ollama-chat").map((entry) => entry.id);
+  const selectedTextOnly = all ? undefined : textOnly.find((entry) => entry.id === model);
+  if (selectedTextOnly && !ollamaTextOnlyRecoveryModelIds.includes(selectedTextOnly.id)) {
+    throw new Error(providerKinds.get(selectedTextOnly.providerId) === "ollama-chat"
+      ? "The local Ollama model has no reviewed tool protocol identity"
+      : "The local MLX model has no reviewed tool protocol; upgrade its server before certification");
   }
-  const supported = discovery.models.filter((entry) => !isTextOnly(entry));
-  const supportedIds = new Set(discovery.models.map((entry) => entry.id));
+  const supported = discovery.models.filter((entry) => !isTextOnly(entry) &&
+    !(onlyUncertified && providerKinds.get(entry.providerId) === "ollama-chat"));
+  const discoveredIds = new Set(discovery.models.map((entry) => entry.id));
   let candidates = all
     ? supported
     : supported.filter((entry) => entry.id === model);
@@ -1929,11 +1996,11 @@ export async function certify({
     candidates = required;
   }
   const recoveryModelIds = all
-    ? pendingModelIds.filter((modelId) => !supportedIds.has(modelId))
-    : pendingModelIds.includes(model) && candidates.length === 0
+    ? pendingModelIds.filter((modelId) => !discoveredIds.has(modelId))
+    : pendingModelIds.includes(model) && !discoveredIds.has(model)
       ? [model]
       : [];
-  if (candidates.length === 0 && recoveryModelIds.length === 0) {
+  if (candidates.length === 0 && recoveryModelIds.length === 0 && ollamaTextOnlyRecoveryModelIds.length === 0) {
     if (onlyUncertified) {
       return { certified: [], recoveredPending: [], reused, textOnly: textOnly.length, restartRequired: true };
     }
@@ -1952,6 +2019,7 @@ export async function certify({
     credentialResolver,
     targetModelIds: candidates.map((candidate) => candidate.id),
     recoveryModelIds,
+    ...(ollamaTextOnlyRecoveryModelIds.length > 0 ? { ollamaTextOnlyRecoveryModelIds } : {}),
     exactModelSet: all && !onlyUncertified && textOnly.length === 0,
     directOnly,
     sourceRoot,
@@ -3343,6 +3411,8 @@ export async function setupPickerMux({
   setupConfigPath,
   setupConfig,
   expectedServiceConfig,
+  providerUpgrade,
+  recoverRetainedProvider = false,
   paths = resolveInstallPaths(),
   distributionPaths = resolveDistributionPaths(),
   codexPath = resolveCodexBinary(),
@@ -3363,21 +3433,33 @@ export async function setupPickerMux({
   integrationSwitchReceipt,
   expectedReactivationPreviewToken,
   configurationPreflightImpl = async () => {},
+  configurationActivationPreflightImpl = configurationPreflightImpl,
   assertNoPendingFullRefreshImpl = async () => null,
 } = {}) {
+  if (recoverRetainedProvider && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig) ||
+      typeof expectedReactivationPreviewToken !== "string" || providerUpgrade !== undefined)) {
+    throw new TypeError("Retained provider recovery requires the reviewed configuration and service snapshot");
+  }
+  if (providerUpgrade !== undefined && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig))) {
+    throw new TypeError("A bundled local-provider upgrade requires a fixed installed-config snapshot");
+  }
   if (setupConfig !== undefined && setupConfigPath !== undefined) {
     throw new TypeError("PickerMux setup accepts either a fixed config path or an internal config value");
   }
-  if (expectedServiceConfig !== undefined && (setupConfig === undefined || !Buffer.isBuffer(expectedServiceConfig))) {
-    throw new TypeError("A service-config CAS is available only to an internal fixed-config migration");
+  if (expectedServiceConfig !== undefined &&
+    (setupConfig === undefined || (expectedServiceConfig !== null && !Buffer.isBuffer(expectedServiceConfig)))) {
+    throw new TypeError("A service-config CAS is available only to an internal fixed configuration");
   }
-  const fixedExpectedServiceConfig = expectedServiceConfig === undefined
-    ? undefined
-    : Buffer.from(expectedServiceConfig);
+  const fixedExpectedServiceConfig = Buffer.isBuffer(expectedServiceConfig)
+    ? Buffer.from(expectedServiceConfig)
+    : expectedServiceConfig;
   const fixedSetupConfig = setupConfig === undefined
     ? undefined
     : validateBridgeConfig(setupConfig);
-  const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
+  const configurationPaths = {
+    configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory,
+    ...(recoverRetainedProvider ? { allowMissingHistoricalAlias: true } : {}),
+  };
   const initialStatus = await configStatusImpl(configurationPaths);
   if (initialStatus.healthy !== true) {
     const recovery = initialStatus.status === "modified"
@@ -3387,8 +3469,15 @@ export async function setupPickerMux({
       `PickerMux setup refuses inconsistent integration state (${initialStatus.status ?? "unknown"}).${recovery}`,
     );
   }
-  if (fixedSetupConfig !== undefined && initialStatus.installed !== true) {
-    throw new Error("An internal provider migration requires an installed PickerMux configuration");
+  if (recoverRetainedProvider && initialStatus.status !== "deactivated-changed") {
+    throw new CompanionControlError("CONFIGURATION_CONFLICT");
+  }
+  if (fixedSetupConfig !== undefined) {
+    if (fixedExpectedServiceConfig === null) {
+      if (initialStatus.status !== "not-installed") throw new CompanionControlError("CONFIGURATION_CONFLICT");
+    } else if (initialStatus.installed !== true && !recoverRetainedProvider) {
+      throw new Error("An internal provider migration requires an installed PickerMux configuration");
+    }
   }
   if (await desktopRunningImpl()) {
     throw new Error(
@@ -3474,10 +3563,10 @@ export async function setupPickerMux({
       ? paths.serviceConfigPath
       : path.join(path.resolve(sourceRoot), "lmstudio-picker.config.json");
   const pausedWithEdits = initialStatus.status === "deactivated-changed";
-  if (pausedWithEdits && (setupConfigPath !== undefined || fixedSetupConfig !== undefined)) {
+  if (pausedWithEdits && !recoverRetainedProvider && (setupConfigPath !== undefined || fixedSetupConfig !== undefined)) {
     throw new CompanionControlError("CONFIGURATION_CONFLICT");
   }
-  const retainedConfig = pausedWithEdits ? await readCompanionServiceConfigSnapshot({ paths }) : undefined;
+  const retainedConfig = pausedWithEdits && !recoverRetainedProvider ? await readCompanionServiceConfigSnapshot({ paths }) : undefined;
   const loadEffectiveConfig = () => retainedConfig?.config ?? fixedSetupConfig ?? loadConfigImpl(effectiveConfigPath);
   const preflightConfig = await loadEffectiveConfig();
   let discovery;
@@ -3498,9 +3587,9 @@ export async function setupPickerMux({
       ? "PROVIDER_UNAVAILABLE" : "NO_LOADED_MODELS");
   }
 
-  const assertActivationAllowed = async () => {
+  const assertActivationAllowed = async (preflight = configurationPreflightImpl) => {
     await assertNoPendingFullRefreshImpl();
-    await configurationPreflightImpl();
+    await preflight();
     const status = await configStatusImpl(configurationPaths);
     if (status.healthy !== true || status.installed !== initialStatus.installed || status.status !== initialStatus.status) throw new CompanionControlError("CONFIGURATION_CONFLICT");
     await assertAccountCacheReady();
@@ -3512,6 +3601,8 @@ export async function setupPickerMux({
   const result = await setupImpl({
     sourceRoot,
     paths: distributionPaths,
+    ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+    ...(recoverRetainedProvider ? { allowRetainedLauncher: true } : {}),
     async beforeControlCommit() {
       await assertNoPendingFullRefreshImpl();
       await configurationPreflightImpl();
@@ -3570,8 +3661,10 @@ export async function setupPickerMux({
         sourceRoot: distributionRoot,
         integrationSwitchReceipt,
         ...(reactivationReceipt ? { reactivationReceipt } : {}),
-        ...(retainedConfig ? { expectedServiceConfig: retainedConfig.bytes } : {}),
-        beforeConfigCommit: assertActivationAllowed,
+        ...(recoverRetainedProvider ? { recoverRetainedProvider: true } : {}),
+        expectedServiceConfig: retainedConfig?.bytes ?? fixedExpectedServiceConfig,
+        beforeServiceConfigCommit: assertActivationAllowed,
+        beforeConfigCommit: () => assertActivationAllowed(configurationActivationPreflightImpl),
       });
       return { action: "install", integration: result };
     },
@@ -3616,6 +3709,11 @@ export async function runPickerMuxCompanion(argv, {
   purgeUninstallImpl = purgePickerMux,
   setupImpl = setupPickerMux,
   lmStudioDefaultPreviewImpl = previewBundledLmStudioSetup,
+  localProviderSettingsImpl = readLocalProviderSettings,
+  localProviderPreviewImpl = previewLocalProviderSetup,
+  localProviderIntegrationImpl = assertLocalProviderIntegration,
+  bundledManifestSha256 = process.env.PICKERMUX_BUNDLED_MANIFEST_SHA256,
+  verifyBundledSourceImpl,
   handlers,
 } = {}) {
   const configurationPaths = { configPath: paths.configPath, statePath: paths.statePath, backupDirectory: paths.backupDirectory };
@@ -3625,6 +3723,10 @@ export async function runPickerMuxCompanion(argv, {
   };
   const installedConfig = () => loadCompanionServiceConfig({ paths });
   const lmStudioDefaultPreview = () => lmStudioDefaultPreviewImpl({ paths, sourceRoot });
+  const localProviderMode = (snapshot) => {
+    const reactivating = snapshot.managedConfig?.status === RETAINED_LOCAL_PROVIDER_STATUS;
+    return { fresh: snapshot.installation.status === "not-installed" && !reactivating, reactivating };
+  };
   const certificationProgress = (onProgress) => (event) => onProgress({ phase: "certifying", current: event.index, total: event.total, elapsedMs: event.elapsedMs });
   const defaults = {
     async refresh() {
@@ -3725,6 +3827,52 @@ export async function runPickerMuxCompanion(argv, {
       });
       return { status: "applied", version: result.version, updated: true, restartRequired: true, certificationIncomplete: result.certification?.status === "incomplete" };
     },
+    "local-provider-settings"(_request, { snapshot }) {
+      return localProviderSettingsImpl({ paths, fresh: localProviderMode(snapshot).fresh });
+    },
+    "local-provider-preview"(request, { snapshot, providerUpgrade }) {
+      return localProviderPreviewImpl({
+        paths, sourceRoot, ...localProviderMode(snapshot), selection: request.localProvider,
+        ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+      });
+    },
+    async "local-provider-apply"(request, { onProgress, snapshot, providerUpgrade }) {
+      const { fresh, reactivating } = localProviderMode(snapshot);
+      const assertPreview = async () => {
+        const preview = await localProviderPreviewImpl({
+          paths, sourceRoot, fresh, reactivating, selection: request.localProvider,
+          ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+        });
+        if (!preview.canApply || preview.status !== "ready" ||
+          preview.previewToken !== request.previewToken || preview.localProviderKind !== request.localProvider.kind ||
+          (fresh ? preview.installedBytes !== null : !Buffer.isBuffer(preview.installedBytes))) {
+          throw new CompanionControlError("CONFIGURATION_CONFLICT");
+        }
+        return preview;
+      };
+      const preview = await assertPreview();
+      const result = await setupImpl({
+        sourceRoot,
+        setupConfig: preview.targetConfig,
+        expectedServiceConfig: preview.installedBytes,
+        ...(providerUpgrade === undefined ? {} : { providerUpgrade }),
+        ...(reactivating ? {
+          recoverRetainedProvider: true,
+          expectedReactivationPreviewToken: preview.integrationToken,
+        } : {}),
+        paths,
+        distributionPaths,
+        codexPath,
+        configurationPreflightImpl: assertPreview,
+        ...(fresh || reactivating ? { configurationActivationPreflightImpl: () => localProviderIntegrationImpl({
+          paths, fresh, reactivating, integrationToken: preview.integrationToken,
+        }) } : {}),
+        assertNoPendingFullRefreshImpl: noRecovery,
+        onProgress: certificationProgress(onProgress),
+      });
+      return { status: "applied", localProviderKind: preview.localProviderKind, version: result.version,
+        updated: true, restartRequired: true, certificationIncomplete: result.certification?.status === "incomplete" };
+    },
     "lmstudio-default-preview"() {
       return lmStudioDefaultPreview();
     },
@@ -3759,9 +3907,10 @@ export async function runPickerMuxCompanion(argv, {
   };
   return runCompanionCli(argv, {
     input, output, progressOutput, statusImpl,
+    ollamaProgressImpl: (showThinking) => readInstalledOllamaProgress({ paths, showThinking }),
     executeImpl: (request, { onProgress }) => executeCompanionAction(request, {
       statusImpl, validateDistributionImpl, sourceRoot, distributionPaths,
-      withLockImpl, handlers: handlers ?? defaults, onProgress,
+      withLockImpl, handlers: handlers ?? defaults, bundledManifestSha256, verifyBundledSourceImpl, onProgress,
     }),
   });
 }

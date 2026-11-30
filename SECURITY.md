@@ -91,6 +91,36 @@ Native Codex request bodies remain byte preserving. Treat request logs produced
 by older PickerMux releases as sensitive because they may contain installation,
 session, thread, window, or turn identifiers.
 
+The `ollama-chat` adapter accepts only an IPv4 loopback HTTP origin and
+explicitly allowlisted, tagged text models. Discovery verifies the
+provider's local model selector and the model's reported context capacity.
+Inference includes the `:local` selector on every request so a tag that
+changes to a cloud alias fails at Ollama. PickerMux constructs the provider
+request from text messages and bounded generation controls. Tool authority
+requires explicit Direct certification and a checked Ollama version of 0.40.18
+or newer. The receipt binds the model digest, Ollama version, endpoint,
+context, reasoning profile, and Codex version. Tool requests use the full
+local digest. A digest or version mismatch closes the tool route.
+
+The adapter sends only function declarations and matching history authorized
+for that request. It validates model tool calls before returning them to
+Codex for execution. Codex controls sandbox and approval. Unsupported
+responses use fixed redacted errors. Token telemetry carries counts and a
+generation duration.
+
+The menu's local provider selector accepts a provider kind, a loopback port,
+and bounded Ollama model entries. It stores both reviewed presets in the
+private service configuration and routes only the active preset. Preview
+receipts bind the intended settings and exact installation state. A switch
+that upgrades an older backend also binds the older installation receipt
+and the exact, manifest-pinned source bundled with the newer app. The same
+transaction verifies those bindings before committing the switch.
+Recovery of a previously paused local setup also verifies the original
+backup, a native configuration with no remaining historical alias, and the
+exact retained launcher. Only the confirmed provider setup can use this
+recovery. It rechecks the reviewed configuration and launcher before any
+activation and preserves unrelated Codex edits.
+
 The experimental `mlx-chat-completions` kind has a separate reviewed contract.
 It accepts only an explicit loopback endpoint and singleton allowlist, checks
 the launcher's enforced context and managed profile digest against configuration,
@@ -360,8 +390,9 @@ observer cannot change forwarding, resolve credentials, execute tools, or send
 additional requests. Invalid, unavailable, interrupted, or unsupported usage
 is represented as unavailable rather than inferred from content.
 
-The private health and companion projections expose only canonical configured
-provider IDs, fixed availability states, and non-negative safe integer counters.
+The private health and ordinary companion status projections expose only
+canonical configured provider IDs, fixed availability states, and
+non-negative safe integer counters.
 They exclude model identifiers, endpoints, capability paths, request/response
 IDs, prompt and response content, credentials, and arbitrary upstream metadata.
 The companion accepts live token counts only from an instance-attested running
@@ -373,6 +404,15 @@ local usage storage so accumulated counts and the last model request survive
 bridge restarts. It stores no request
 history, prompts, response text, endpoints, capability paths, credentials or
 model/account/request identifiers, and does not write statistics to logs.
+
+The separate, capability-scoped Ollama progress endpoint serves ordinary
+local Ollama requests. The installed backend checks the response’s instance
+identity. The endpoint displays a bounded tail of model-supplied thinking
+only during the companion’s explicit, short-lived display lease. Lease
+revocation, expiry, and request completion clear that text from the live
+tracker. PickerMux keeps it out of status, durable telemetry, and logs. The
+companion renders this provider-generated text as plain text.
+
 The explicit Config reset clears only accumulated counts and retains the
 last model request. The usage directory is private (`0700`) and the usage file
 is private (`0600`); unsafe links, invalid state and concurrent changes cannot

@@ -1,4 +1,6 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
+import { ollamaPinnedModel, supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { verifyOllamaToolServer } from "./ollama-discovery.mjs";
 
 import dns from "node:dns";
 import http from "node:http";
@@ -43,6 +45,12 @@ import {
   projectMlxInferenceError,
   transformMlxChatJson,
 } from "./mlx-chat.mjs";
+import {
+  createOllamaChatRequest,
+  createOllamaChatSseTransformer,
+  omitOllamaCompanionPageContext,
+  transformOllamaChatJson,
+} from "./ollama-chat.mjs";
 import {
   createCompactionEnvelopeCodec,
   isCompactionEnvelope,
@@ -294,6 +302,16 @@ const PUBLIC_ERROR_CODES = new Set([
   "MODEL_CERTIFICATION_PENDING",
   "MODEL_NOT_CERTIFIED",
   "NOT_FOUND",
+  "OLLAMA_GENERATION_FAILED",
+  "OLLAMA_MULTIPLE_TOOL_CALLS",
+  "OLLAMA_REQUEST_UNSUPPORTED",
+  "OLLAMA_REQUIRED_TOOL_NOT_CALLED",
+  "OLLAMA_STREAM_INCOMPLETE",
+  "OLLAMA_TOOL_CALL_INVALID",
+  "OLLAMA_TOOL_CALL_NOT_ADVERTISED",
+  "OLLAMA_TOOL_CALL_TRUNCATED",
+  "OLLAMA_TOOL_IDENTITY_CHANGED",
+  "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
   "PROVIDER_CREDENTIAL_UNAVAILABLE",
   "SEARCH_MODEL_UNAVAILABLE",
   "SEARCH_SERVICE_ERROR",
@@ -978,7 +996,9 @@ function externalBody(body, route, maxBytes, {
   }
 
   const mlxTools = route.providerKind === "mlx-chat-completions" && supportsMlxTools(route.mlxCapabilities);
-  const toolsEnabled = (route.providerKind !== "mlx-chat-completions" || mlxTools) &&
+  const ollamaTools = route.providerKind === "ollama-chat" && supportsOllamaTools(route.ollamaCapabilities);
+  const toolsEnabled = (route.providerKind !== "ollama-chat" || ollamaTools) &&
+    (route.providerKind !== "mlx-chat-completions" || mlxTools) &&
     (route.toolsEnabled === true || certificationRequest);
   const rewritten = { ...body, model: route.upstreamModel };
   delete rewritten.client_metadata;
@@ -1001,7 +1021,7 @@ function externalBody(body, route, maxBytes, {
   }
   let textOnlyCompaction;
   if (Array.isArray(body.input)) {
-    if (["lmstudio-responses", "mlx-chat-completions"].includes(route.providerKind) && !toolsEnabled) {
+    if (["lmstudio-responses", "mlx-chat-completions", "ollama-chat"].includes(route.providerKind) && !toolsEnabled) {
       textOnlyCompaction = compactLmStudioTextOnlyInput(body.input);
     }
     const sourceInput = textOnlyCompaction?.input ?? body.input;
@@ -1044,6 +1064,14 @@ function externalBody(body, route, maxBytes, {
   if (!toolsEnabled) {
     enforceTextOnlyRequest(rewritten, body);
     toolCodec = createTextOnlyToolResponseCodec();
+  }
+  if (ollamaTools && toolsEnabled) {
+    if (hasAdditionalToolsInventory(body.input) || hasToolSearchDefinition(body.tools) || hasToolSearchHistory(body.input)) {
+      throw new ResponsesProxyError("Ollama Direct accepts only the current function inventory", {
+        statusCode: 400, code: "UNSUPPORTED_TOOL_TYPE",
+      });
+    }
+    toolCodec = normalizeLmStudioToolRequest(rewritten, body);
   }
   if (route.providerKind === "lmstudio-responses" || mlxTools) {
     if (Object.hasOwn(body, "tools") && !Array.isArray(body.tools)) {
@@ -1137,10 +1165,8 @@ function externalBody(body, route, maxBytes, {
     }
   }
 
-  if (
-    route.reasoningEffort !== undefined ||
-    route.reasoningEfforts !== undefined
-  ) {
+  if (route.providerKind !== "ollama-chat" &&
+      (route.reasoningEffort !== undefined || route.reasoningEfforts !== undefined)) {
     const reasoning =
       body.reasoning && typeof body.reasoning === "object" && !Array.isArray(body.reasoning)
         ? { ...body.reasoning }
@@ -1334,6 +1360,16 @@ function publicProxyError(error) {
     SEARCH_MODEL_UNAVAILABLE: "The configured native web search model is unavailable",
     SEARCH_SERVICE_ERROR: "The native web search service could not complete the request",
     NOT_FOUND: "Endpoint not found",
+    OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
+    OLLAMA_MULTIPLE_TOOL_CALLS: "Ollama attempted multiple tool calls in one response. Retry with one tool call at a time",
+    OLLAMA_REQUEST_UNSUPPORTED: "PickerMux could not translate this request to Ollama's supported chat format",
+    OLLAMA_REQUIRED_TOOL_NOT_CALLED: "Ollama completed the response without the required tool call",
+    OLLAMA_STREAM_INCOMPLETE: "Ollama ended the stream before sending a complete final frame. Retry the request",
+    OLLAMA_TOOL_CALL_INVALID: "Ollama returned a tool call that could not be validated. Retry the request",
+    OLLAMA_TOOL_CALL_NOT_ADVERTISED: "Ollama selected a tool outside this request's allowed list. Retry with an available tool",
+    OLLAMA_TOOL_CALL_TRUNCATED: "Ollama reached the output limit while returning a tool call. Retry with a smaller step",
+    OLLAMA_TOOL_IDENTITY_CHANGED: "The certified Ollama runtime is unavailable or has changed. Start the reviewed server or refresh the picker and certify again",
+    OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call without authority for this request. Check the model's tool certification and retry",
     UNKNOWN_MODEL: "The requested model is not configured",
     UPSTREAM_ABORTED: "The upstream response ended unexpectedly",
     UPSTREAM_HEADERS_TIMEOUT: "The upstream service did not send response headers before the time limit",
@@ -1385,7 +1421,10 @@ function relayUpstream({
   liveResponse = false,
   compactionResponse,
   mlxResponse,
+  ollamaResponse,
   tokenUsageObserver,
+  onOllamaProgressStart,
+  measureRequestDuration = false,
 }) {
   return new Promise((resolve) => {
     // Body decoding and admission can await work before these listeners exist.
@@ -1402,6 +1441,15 @@ function relayUpstream({
     let totalTimer;
     let transformMode;
     let sseTransformer;
+    let ollamaProgress;
+    const chatResponse = ollamaResponse ?? mlxResponse;
+    const reportGenerationDuration = (duration) => tokenUsageObserver?.generationDuration(duration);
+    const ollamaObserver = {
+      ...ollamaResponse,
+      onGenerationDuration: reportGenerationDuration,
+      onProjectedResponse: (status, usage) => tokenUsageObserver?.projectedResponse(status, usage),
+      ...(onOllamaProgressStart ? { onProgressSample: (sample) => ollamaProgress?.sample(sample) } : {}),
+    };
 
     const finish = (success = false) => {
       if (settled) return;
@@ -1411,6 +1459,7 @@ function relayUpstream({
       clearTimeout(totalTimer);
       request.off("aborted", onClientAbort);
       response.off("close", onClientClose);
+      try { ollamaProgress?.finish(); } catch { /* Observation cannot affect inference. */ }
       tokenUsageObserver?.finish(success);
       resolve();
     };
@@ -1421,7 +1470,7 @@ function relayUpstream({
       upstreamRequest.destroy();
       upstreamResponse?.destroy();
       if (
-        ["sse", "mlx-sse"].includes(transformMode) &&
+        ["sse", "chat-sse"].includes(transformMode) &&
         response.headersSent &&
         !response.destroyed &&
         !response.writableEnded &&
@@ -1465,6 +1514,7 @@ function relayUpstream({
     };
 
     const transport = target.protocol === "https:" ? transports.https : transports.http;
+    const requestStarted = measureRequestDuration ? performance.now() : undefined;
     const upstreamRequest = transport.request(
       target,
       {
@@ -1475,14 +1525,14 @@ function relayUpstream({
       },
       (incoming) => {
         upstreamResponse = incoming;
-        if (!mlxResponse) tokenUsageObserver?.headers(incoming.statusCode, incoming.headers);
+        if (!chatResponse) tokenUsageObserver?.headers(incoming.statusCode, incoming.headers);
         clearTimeout(headersTimer);
         idleTimer = setTimeout(
           () => timeout("UPSTREAM_IDLE_TIMEOUT"),
           limits.streamIdleTimeoutMs,
         );
 
-        const responseHeaders = sanitizeUpstreamResponseHeaders(
+        const responseHeaders = ollamaResponse ? {} : sanitizeUpstreamResponseHeaders(
           incoming.headers,
           incoming.statusCode,
         );
@@ -1547,6 +1597,15 @@ function relayUpstream({
               });
             }
           }
+          if (ollamaResponse) {
+            const expectedType = ollamaResponse.stream ? "application/x-ndjson" : "application/json";
+            const contentType = String(incoming.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
+            if (incoming.statusCode !== 200 || contentType !== expectedType) {
+              throw new ResponsesProxyError("Unknown or unsuccessful local Ollama response", {
+                code: "UPSTREAM_RESPONSE_ERROR",
+              });
+            }
+          }
           if (liveResponse) {
             const status = Number(incoming.statusCode);
             if (status < 200 || status >= 300) {
@@ -1597,8 +1656,8 @@ function relayUpstream({
           transformMode =
             nativeReviewResponse
               ? "review-buffer"
-              : mlxResponse
-              ? mlxResponse.stream ? "mlx-sse" : "mlx-json"
+              : chatResponse
+              ? chatResponse.stream ? "chat-sse" : "chat-json"
               : liveResponse
               ? "live-sdp"
               : compactionResponse
@@ -1630,11 +1689,11 @@ function relayUpstream({
             delete responseHeaders[name];
           }
         }
-        if (mlxResponse) {
-          responseHeaders["content-type"] = mlxResponse.stream
+        if (chatResponse) {
+          responseHeaders["content-type"] = chatResponse.stream
             ? "text/event-stream" : "application/json";
           responseHeaders["cache-control"] = "no-store";
-          tokenUsageObserver?.headers(200, responseHeaders);
+          if (mlxResponse) tokenUsageObserver?.headers(200, responseHeaders);
         }
         if (!transformMode && !response.destroyed && !response.headersSent) {
           response.writeHead(incoming.statusCode ?? 502, responseHeaders);
@@ -1657,13 +1716,15 @@ function relayUpstream({
         };
         sseTransformer = transformMode === "sse"
           ? createSseResponseTransformer(responseCodec)
-          : transformMode === "mlx-sse"
-          ? createMlxChatSseTransformer({
+          : transformMode !== "chat-sse"
+          ? undefined
+          : ollamaResponse
+          ? createOllamaChatSseTransformer(ollamaObserver)
+          : createMlxChatSseTransformer({
             model: mlxResponse.model, toolCodec: responseCodec,
             requireToolCall: mlxResponse.requireToolCall,
-            onGenerationDuration: (duration) => tokenUsageObserver?.generationDuration(duration),
-          })
-          : undefined;
+            onGenerationDuration: reportGenerationDuration,
+          });
         const writeChunk = (chunk) => {
           if (response.destroyed) return;
           if (mlxResponse) tokenUsageObserver?.push(chunk);
@@ -1677,14 +1738,14 @@ function relayUpstream({
 
         incoming.on("data", (chunk) => {
           if (settled || terminating) return;
-          if (!mlxResponse) tokenUsageObserver?.push(chunk);
+          if (!chatResponse) tokenUsageObserver?.push(chunk);
           clearTimeout(idleTimer);
           idleTimer = setTimeout(
             () => timeout("UPSTREAM_IDLE_TIMEOUT"),
             limits.streamIdleTimeoutMs,
           );
           try {
-            if (["json", "mlx-json", "search-json", "compaction-json", "live-sdp", "review-buffer"].includes(transformMode)) {
+            if (["json", "chat-json", "search-json", "compaction-json", "live-sdp", "review-buffer"].includes(transformMode)) {
               jsonBytes += chunk.length;
               const maxBytes = liveResponse
                 ? MAX_LIVE_RESPONSE_BYTES
@@ -1700,7 +1761,7 @@ function relayUpstream({
                 });
               }
               jsonChunks.push(chunk);
-            } else if (["sse", "mlx-sse"].includes(transformMode)) {
+            } else if (["sse", "chat-sse"].includes(transformMode)) {
               for (const transformed of sseTransformer.push(chunk)) writeChunk(transformed);
             } else {
               writeChunk(chunk);
@@ -1712,6 +1773,11 @@ function relayUpstream({
         response.on("drain", () => incoming.resume());
         incoming.once("end", () => {
           if (settled || terminating) return;
+          if (requestStarted !== undefined) {
+            // The Responses endpoint has no provider decode duration. Keep
+            // the monotonic exchange time distinct from generation time.
+            tokenUsageObserver.requestDuration(Math.max(1, Math.round(performance.now() - requestStarted)));
+          }
           try {
             if (transformMode === "review-buffer") {
               writeChunk(validateNativeReviewResponse(
@@ -1759,15 +1825,16 @@ function relayUpstream({
                 });
               }
               writeChunk(projected);
-            } else if (transformMode === "mlx-json") {
-              writeChunk(transformMlxChatJson(Buffer.concat(jsonChunks), {
+            } else if (transformMode === "chat-json") {
+              const body = Buffer.concat(jsonChunks);
+              writeChunk(ollamaResponse ? transformOllamaChatJson(body, ollamaObserver) : transformMlxChatJson(body, {
                 model: mlxResponse.model, toolCodec: responseCodec,
                 requireToolCall: mlxResponse.requireToolCall,
-                onGenerationDuration: (duration) => tokenUsageObserver?.generationDuration(duration),
+                onGenerationDuration: reportGenerationDuration,
               }));
             } else if (transformMode === "json") {
               writeChunk(transformJsonResponse(Buffer.concat(jsonChunks), responseCodec));
-            } else if (["sse", "mlx-sse"].includes(transformMode)) {
+            } else if (["sse", "chat-sse"].includes(transformMode)) {
               for (const transformed of sseTransformer.finish()) writeChunk(transformed);
             }
             if (!response.destroyed && !response.writableEnded) response.end();
@@ -1819,7 +1886,8 @@ function relayUpstream({
       () => timeout("UPSTREAM_TOTAL_TIMEOUT"),
       limits.upstreamTotalTimeoutMs,
     );
-    upstreamRequest.end(body);
+    try { ollamaProgress = onOllamaProgressStart?.(); } catch { /* Observation cannot affect inference. */ }
+    try { upstreamRequest.end(body); } catch (error) { fail(error); }
   });
 }
 
@@ -1837,6 +1905,7 @@ export function createResponsesProxy({
   externalRequestGate = async () => {},
   onTextOnlyCompaction,
   onTokenUsage,
+  onOllamaProgressStart,
 } = {}) {
   if (!registry || typeof registry.resolve !== "function") {
     throw new TypeError("A model registry with resolve(model) is required");
@@ -1852,6 +1921,9 @@ export function createResponsesProxy({
   }
   if (onTokenUsage !== undefined && typeof onTokenUsage !== "function") {
     throw new TypeError("onTokenUsage must be a function");
+  }
+  if (onOllamaProgressStart !== undefined && typeof onOllamaProgressStart !== "function") {
+    throw new TypeError("onOllamaProgressStart must be a function");
   }
   const limits = normalizeLimits(configuredLimits);
   const decodedResponsesBodyBytes = positiveInteger(
@@ -1905,6 +1977,7 @@ export function createResponsesProxy({
       let responseCodec;
       let compactionResponse;
       let mlxResponse;
+      let ollamaResponse;
 
       const ownCompactionState = hasOwnCompactionState(decoded.input);
       const nativeReview = kind === "native" &&
@@ -1955,11 +2028,16 @@ export function createResponsesProxy({
           headers["accept-encoding"] = "identity";
         }
       } else {
+        const ollama = route.providerKind === "ollama-chat";
+        const ollamaToolRequest = ollama && (route.toolsEnabled === true || certificationRequest);
+        const ollamaWireModel = ollamaToolRequest ? ollamaPinnedModel(route.ollamaCapabilities) : undefined;
         try {
           await externalRequestGate({
             publicModelId: decoded.model,
             certificationRequest,
             requiresDirectReceipt: route.toolsEnabled === true,
+            ...(ollama && route.toolsEnabled === true && !certificationRequest
+              ? { requiredDirectFingerprint: route.ollamaCertificationFingerprint } : {}),
             requiresEfficientFidelityReceipt:
               route.clientToolSearchEnabled === true,
           });
@@ -1974,6 +2052,23 @@ export function createResponsesProxy({
           );
         }
         const base = assertApiBaseUrl(route.baseUrl);
+        if (ollama && (
+          base.protocol !== "http:" || base.hostname !== "127.0.0.1" ||
+          base.pathname !== "/" || route.allowPrivateNetwork !== true ||
+          route.credentialEnv !== undefined || route.credentialKeychain === true ||
+          route.clientToolSearchEnabled === true || path !== "/v1/responses" ||
+          (ollamaToolRequest && (!ollamaWireModel || ollamaWireModel !== route.ollamaWireModel ||
+            (!certificationRequest && !route.ollamaCertificationFingerprint)))
+        )) {
+          throw new ResponsesProxyError("The local Ollama protocol does not support this request", {
+            statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
+          });
+        }
+        if (ollama && Object.hasOwn(decoded, "tools") && !Array.isArray(decoded.tools)) {
+          throw new ResponsesProxyError("The request tools must be a JSON array", {
+            statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
+          });
+        }
         if (route.providerKind === "mlx-chat-completions" && (
           base.protocol !== "http:" || base.hostname !== "127.0.0.1" ||
           base.pathname !== "/v1" || route.allowPrivateNetwork !== true ||
@@ -2000,7 +2095,7 @@ export function createResponsesProxy({
             ["compaction", "compaction_summary", "context_compaction"].includes(item?.type) ||
             isCompactionEnvelope(item?.encrypted_content),
           );
-        let projectedBody = decoded;
+        let projectedBody = ollama ? omitOllamaCompanionPageContext(decoded) : decoded;
         let binding;
         if (localCompaction || hasCompactedInput) {
           if (!compactionCodec) throw compactionUnavailable();
@@ -2026,6 +2121,34 @@ export function createResponsesProxy({
         });
         outboundBody = external.encoded;
         responseCodec = external.toolCodec;
+        if (ollama) {
+          const normalized = JSON.parse(outboundBody.toString("utf8"));
+          if (Array.isArray(normalized.include)) {
+            normalized.include = normalized.include.filter(
+              (entry) => entry !== "reasoning.encrypted_content" && entry !== "output.encrypted_content",
+            );
+          }
+          outboundBody = createOllamaChatRequest(normalized, route, {
+            maxBytes: limits.requestBodyBytes,
+            allowTools: ollamaToolRequest,
+            toolCodec: responseCodec,
+          });
+          if (ollamaToolRequest && !await verifyOllamaToolServer({
+            baseUrl: base.origin, capabilities: route.ollamaCapabilities,
+          }).catch(() => false)) {
+            throw new ResponsesProxyError("The Ollama runtime does not match certification", {
+              statusCode: 503, code: "OLLAMA_TOOL_IDENTITY_CHANGED",
+            });
+          }
+          target = new URL("/api/chat", base);
+          ollamaResponse = {
+            model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
+            reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
+            ...(ollamaToolRequest ? {
+              ollamaWireModel, toolCodec: responseCodec, requireToolCall: normalized.tool_choice === "required",
+            } : {}),
+          };
+        }
         if (route.providerKind === "mlx-chat-completions") {
           if (path !== "/v1/responses" ||
             (certificationRequest && !supportsMlxTools(route.mlxCapabilities))) {
@@ -2066,7 +2189,7 @@ export function createResponsesProxy({
         }
         let credential;
         try {
-          credential = route.providerKind === "mlx-chat-completions"
+          credential = ollama || route.providerKind === "mlx-chat-completions"
             ? undefined : await resolveCredential(route);
         } catch {
           throw new ResponsesProxyError("The external provider credential is unavailable", {
@@ -2081,7 +2204,9 @@ export function createResponsesProxy({
         headers = buildExternalRequestHeaders(request.headers, outboundBody.length, {
           credential,
         });
-        if (localCompaction || mlxResponse) {
+        if (ollamaResponse) {
+          headers.accept = ollamaResponse.stream ? "application/x-ndjson" : "application/json";
+        } else if (localCompaction || mlxResponse) {
           headers.accept = mlxResponse?.stream ? "text/event-stream" : "application/json";
           headers["accept-encoding"] = "identity";
         }
@@ -2105,7 +2230,12 @@ export function createResponsesProxy({
           nativeReviewResponse: nativeReview && ownCompactionState,
           compactionResponse,
           mlxResponse,
+          ollamaResponse,
           tokenUsageObserver,
+          onOllamaProgressStart: ollamaResponse?.stream === true && !certificationRequest
+            ? onOllamaProgressStart : undefined,
+          measureRequestDuration: tokenUsageObserver !== undefined && route.providerKind === "lmstudio-responses" &&
+            path === "/v1/responses" && compactionResponse === undefined,
         });
       } catch (error) {
         tokenUsageObserver?.finish();

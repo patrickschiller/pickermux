@@ -1304,3 +1304,43 @@ test("guarded catalog rollback preserves a concurrent catalog edit", async (t) =
   assert.deepEqual(JSON.parse(await readFile(target, "utf8")), concurrent);
   assert.deepEqual(await readdir(directory), ["models.json"]);
 });
+
+test("Ollama catalog keeps local context and a compact text-only profile", () => {
+  const slug = "ollama/gemma3:4b";
+  const catalog = buildMixedCodexCatalog({
+    discoveredModels: [{
+      id: slug,
+      displayName: "Gemma Local",
+      source: "ollama-chat",
+      providerKind: "ollama-chat",
+      type: "llm",
+      contextWindow: 4_096,
+      reasoningEffort: "high",
+      reasoningEfforts: ["high"],
+    }],
+    bundledCatalog: { models: [{
+      ...donor,
+      supports_reasoning_effort_updates: true,
+      supports_reasoning_summary_parameter: true,
+    }] },
+    certifiedModelSlugs: [slug],
+    efficientFidelityModelSlugs: [slug],
+  });
+  const [native, local] = catalog.models;
+  assert.equal(native.supports_reasoning_effort_updates, true);
+  assert.equal(local.slug, slug);
+  assert.equal(local.context_window, 4_096);
+  assert.equal(local.max_context_window, 4_096);
+  assert.equal(local.base_instructions, TEXT_ONLY_MODEL_INSTRUCTIONS);
+  assert.deepEqual(local.model_messages, {
+    instructions_template: TEXT_ONLY_MODEL_INSTRUCTIONS,
+    instructions_variables: null,
+  });
+  assert.equal(local.tool_mode, null);
+  assert.equal(local.shell_type, "disabled");
+  assert.equal(local.supports_search_tool, false);
+  assert.equal(local.supports_reasoning_effort_updates, false);
+  assert.equal(local.supports_reasoning_summary_parameter, false);
+  assert.equal(local.default_reasoning_level, "none");
+  assert.deepEqual(local.input_modalities, ["text"]);
+});

@@ -1,4 +1,12 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import {
+  OLLAMA_BOOLEAN_THINKING_DESCRIPTION,
+  OLLAMA_PLAIN_THINKING,
+  OLLAMA_REASONING_EFFORTS,
+  normalizeOllamaThinkProfile,
+  ollamaThinkCatalogHash,
+} from "./ollama-thinking.mjs";
 
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -371,11 +379,44 @@ function validateDiscoveredModel(model, index, seen) {
     contextWindow: model.contextWindow,
     source: typeof model.source === "string" ? model.source : undefined,
     providerKind: model.providerKind,
+    upstreamId: model.upstreamId,
+    providerBaseUrl: model.providerBaseUrl,
+    ollamaThinkByEffort: model.ollamaThinkByEffort,
     capabilities: model.capabilities,
     reasoningEffort,
     reasoningEfforts,
     reasoningOmitEfforts,
   };
+}
+
+function ollamaThinkingDescription(effort, thinkValue) {
+  return thinkValue === true ? OLLAMA_BOOLEAN_THINKING_DESCRIPTION : REASONING_DESCRIPTIONS[effort];
+}
+
+/** Restore only the canonical Ollama thinking profile bound to this configured route. */
+export function publishedOllamaThinkProfile(entry, binding) {
+  if (entry.context_window !== binding.contextWindow || entry.max_context_window !== binding.contextWindow ||
+    !Array.isArray(entry.supported_reasoning_levels) ||
+    entry.supported_reasoning_levels.length > OLLAMA_REASONING_EFFORTS.length) {
+    return OLLAMA_PLAIN_THINKING;
+  }
+  const map = new Map();
+  for (const row of entry.supported_reasoning_levels) {
+    if (!isPlainObject(row) || Object.keys(row).length !== 2 || typeof row.effort !== "string" ||
+      typeof row.description !== "string" || map.has(row.effort)) return OLLAMA_PLAIN_THINKING;
+    const value = row.effort === "none" ? false
+      : row.description === OLLAMA_BOOLEAN_THINKING_DESCRIPTION ? true : row.effort;
+    if (row.description !== ollamaThinkingDescription(row.effort, value)) return OLLAMA_PLAIN_THINKING;
+    map.set(row.effort, value);
+  }
+  const profile = normalizeOllamaThinkProfile({
+    reasoningEffort: entry.default_reasoning_level,
+    ollamaThinkByEffort: Object.fromEntries(map),
+  });
+  if (!profile || profile.reasoningEfforts.some((effort, index) =>
+    effort !== entry.supported_reasoning_levels[index].effort) ||
+    entry.comp_hash !== ollamaThinkCatalogHash(profile, binding)) return OLLAMA_PLAIN_THINKING;
+  return profile;
 }
 
 function catalogEntry(
@@ -388,27 +429,32 @@ function catalogEntry(
   const entry = cloneJson(donor);
   const mlx = model.providerKind === "mlx-chat-completions" ||
     model.source === "mlx-chat-completions";
+  const ollama = model.providerKind === "ollama-chat" || model.source === "ollama-chat";
   if (
-    mlx || model.providerKind === "lmstudio-responses" ||
+    mlx || ollama || model.providerKind === "lmstudio-responses" ||
     LM_STUDIO_MODEL_SOURCES.has(model.source)
   ) {
     // Codex omits native configuration_update history for these adapters
     // and sends the selected effort as an ordinary request parameter.
     entry.supports_reasoning_effort_updates = false;
   }
-  if (mlx) {
+  const ollamaThink = ollama && typeof model.upstreamId === "string" &&
+    typeof model.providerBaseUrl === "string"
+    ? normalizeOllamaThinkProfile(model) ?? OLLAMA_PLAIN_THINKING
+    : OLLAMA_PLAIN_THINKING;
+  if (mlx || ollama) {
     // A receipt cannot expand an unreviewed or legacy server protocol.
-    if (!supportsMlxTools(model.capabilities)) {
+    if (ollama ? !supportsOllamaTools(model.capabilities) : !supportsMlxTools(model.capabilities)) {
       certifiedForTools = false;
       certifiedForEfficientFidelity = false;
     }
     entry.supports_reasoning_summary_parameter = false;
-    model.reasoningEffort = "none";
-    model.reasoningEfforts = ["none"];
+    model.reasoningEffort = ollamaThink.reasoningEffort;
+    model.reasoningEfforts = ollamaThink.reasoningEfforts;
     model.reasoningOmitEfforts = [];
   }
   const compactTextOnlyPrompt =
-    !certifiedForTools && (mlx || LM_STUDIO_MODEL_SOURCES.has(model.source));
+    !certifiedForTools && (mlx || ollama || LM_STUDIO_MODEL_SOURCES.has(model.source));
   const efficientFidelity =
     certifiedForTools &&
     certifiedForEfficientFidelity &&
@@ -447,7 +493,14 @@ function catalogEntry(
   entry.context_window = model.contextWindow;
   entry.max_context_window = model.contextWindow;
   entry.effective_context_window_percent = 90;
-  entry.comp_hash = `model-bridge-p6-${compHash}`;
+  entry.comp_hash = ollama && (ollamaThink.reasoningEffort !== "none" || ollamaThink.reasoningEfforts.length > 1)
+    ? ollamaThinkCatalogHash(ollamaThink, {
+      slug: model.id,
+      contextWindow: model.contextWindow,
+      upstreamModel: model.upstreamId,
+      baseUrl: model.providerBaseUrl,
+    })
+    : `model-bridge-p6-${compHash}`;
 
   // A loaded model remains usable for text before certification. Only a
   // receipt bound to this exact provider/model/context/client contract enables
@@ -476,9 +529,11 @@ function catalogEntry(
   entry.default_reasoning_level = model.reasoningEffort;
   entry.supported_reasoning_levels = model.reasoningEfforts.map((effort) => ({
     effort,
-    description: model.reasoningOmitEfforts.includes(effort)
-      ? MODEL_DEFAULT_REASONING_DESCRIPTION
-      : REASONING_DESCRIPTIONS[effort],
+    description: ollama
+      ? ollamaThinkingDescription(effort, ollamaThink.ollamaThinkByEffort[effort])
+      : model.reasoningOmitEfforts.includes(effort)
+        ? MODEL_DEFAULT_REASONING_DESCRIPTION
+        : REASONING_DESCRIPTIONS[effort],
   }));
   entry.additional_speed_tiers = [];
   entry.service_tiers = [];

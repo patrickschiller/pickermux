@@ -390,3 +390,38 @@ test("a freshly started bridge accepts authorized MLX certification tools before
   assert.doesNotMatch(JSON.stringify(providerRequests), /native-private|test-private-certification/u);
   assert.doesNotMatch(certifiedProbe.body, /provider-private/u);
 });
+
+test("Ollama can be closed at bridge startup without blocking native routes", async () => {
+  const config = validateBridgeConfig({
+    schemaVersion: 2,
+    bridge: {},
+    providers: [{
+      id: "ollama",
+      kind: "ollama-chat",
+      baseUrl: "http://127.0.0.1:11434",
+      allowPrivateNetwork: true,
+      models: [{
+        id: "gemma3:4b",
+        slug: "ollama/gemma3:4b",
+        displayName: "Local Gemma",
+        type: "llm",
+        contextWindow: 4_096,
+      }],
+    }],
+  });
+  const mixedCatalog = { models: [...nativeCatalog().models, {
+    slug: "ollama/gemma3:4b",
+    tool_mode: null,
+    shell_type: "disabled",
+    supports_search_tool: false,
+  }] };
+  const registry = await buildBridgeStartupRegistry({
+    config, mixedCatalog,
+  }, {
+    discoverImpl: () => { throw new Error("Ollama is offline"); },
+    resolveCapabilitiesImpl: () => assert.fail("Unavailable Ollama identity cannot consult receipts"),
+  });
+  assert.equal(registry.resolve("gpt-5.6-sol").kind, "native-openai");
+  assert.equal(registry.resolve("ollama/gemma3:4b").upstreamModel, "gemma3:4b");
+  assert.equal(registry.resolve("ollama/gemma3:4b").toolsEnabled, false);
+});

@@ -1,7 +1,11 @@
 import { normalizeMlxCapabilities, supportsMlxTools } from "./mlx-capabilities.mjs";
 
 import { validateBridgeConfig } from "./bridge-config.mjs";
-import { MODEL_DEFAULT_REASONING_DESCRIPTION } from "./catalog.mjs";
+import { MODEL_DEFAULT_REASONING_DESCRIPTION, publishedOllamaThinkProfile } from "./catalog.mjs";
+import { certificationSubjectForModel } from "./certification-runner.mjs";
+import { computeCertificationFingerprint } from "./model-certification.mjs";
+import { ollamaPinnedModel } from "./ollama-capabilities.mjs";
+import { normalizeOllamaThinkProfile, OLLAMA_PLAIN_THINKING } from "./ollama-thinking.mjs";
 
 export const NATIVE_CODEX_BASE_URL =
   "https://chatgpt.com/backend-api/codex";
@@ -19,6 +23,7 @@ function freezeRoute(route) {
   if (route.reasoningEfforts) Object.freeze(route.reasoningEfforts);
   if (route.reasoningEffortMap) Object.freeze(route.reasoningEffortMap);
   if (route.reasoningOmitEfforts) Object.freeze(route.reasoningOmitEfforts);
+  if (route.ollamaThinkByEffort) Object.freeze(route.ollamaThinkByEffort);
   return Object.freeze(route);
 }
 
@@ -102,6 +107,7 @@ function configuredExternalRoutes(config) {
       if (configuredModel.reasoningEffortMap !== undefined) {
         route.reasoningEffortMap = { ...configuredModel.reasoningEffortMap };
       }
+      if (provider.kind === "ollama-chat") route.ollamaThinkByEffort = OLLAMA_PLAIN_THINKING.ollamaThinkByEffort;
       routes.push(freezeRoute(route));
     }
   }
@@ -173,18 +179,35 @@ function discoveredBySlug(discoveredModels) {
   return result;
 }
 
-function mixedExternalRoutes(config, assignments, discoveredModels) {
+function mixedExternalRoutes(config, assignments, discoveredModels, certifiedModelSlugs, codexClientVersion) {
   const discovered = discoveredBySlug(discoveredModels);
+  const direct = new Set(certifiedModelSlugs);
   return assignments.map(({ provider, configuredModel, catalogModel, upstreamModel }) => {
     const live = discovered.get(catalogModel.slug);
     const mlx = provider.kind === "mlx-chat-completions";
+    const ollama = provider.kind === "ollama-chat";
+    const fixedModelProfile = mlx || ollama;
     const mlxIdentityMatches = mlx && live?.upstreamId === upstreamModel &&
       live?.contextWindow === configuredModel?.contextWindow &&
       (configuredModel?.mlxProfileDigest === undefined ||
         live?.capabilities?.mlxProfileDigest === configuredModel.mlxProfileDigest);
+    const publishedThink = ollama ? publishedOllamaThinkProfile(catalogModel, {
+      slug: catalogModel.slug,
+      contextWindow: configuredModel.contextWindow,
+      upstreamModel,
+      baseUrl: provider.baseUrl,
+    }) : undefined;
     const mlxCapabilities = mlxIdentityMatches ? normalizeMlxCapabilities(live.capabilities) : {};
     const mlxTools = mlxIdentityMatches && supportsMlxTools(mlxCapabilities) &&
       isCurrentBridgeCatalogModel(catalogModel);
+    const ollamaWireModel = ollama && live?.providerId === provider.id &&
+      live.upstreamId === upstreamModel && live.contextWindow === configuredModel.contextWindow
+      ? ollamaPinnedModel(live.capabilities) : undefined;
+    const ollamaThink = (ollamaWireModel && normalizeOllamaThinkProfile(live)) || publishedThink;
+    const ollamaCertificationFingerprint = ollamaWireModel && codexClientVersion &&
+      direct.has(catalogModel.slug) && isCurrentBridgeCatalogModel(catalogModel)
+      ? computeCertificationFingerprint(certificationSubjectForModel({ config, model: live, codexClientVersion }))
+      : undefined;
     const catalogProfile = catalogReasoning(catalogModel);
     const model = configuredModel
       ? { ...configuredModel }
@@ -195,16 +218,16 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
           type: "llm",
           contextWindow: catalogModel.context_window,
         };
-    if (live && !mlx) {
+    if (live && !fixedModelProfile) {
       model.displayName = live.displayName ?? model.displayName;
       model.type = live.type ?? model.type;
       model.contextWindow = live.contextWindow ?? model.contextWindow;
     }
-    const reasoningEffort = mlx ? "none" :
+    const reasoningEffort = fixedModelProfile ? ollamaThink?.reasoningEffort ?? "none" :
       live?.reasoningEffort ?? configuredModel?.reasoningEffort ?? catalogProfile.reasoningEffort;
-    const reasoningEfforts = mlx ? ["none"] :
+    const reasoningEfforts = fixedModelProfile ? ollamaThink?.reasoningEfforts ?? ["none"] :
       live?.reasoningEfforts ?? configuredModel?.reasoningEfforts ?? catalogProfile.reasoningEfforts;
-    const reasoningEffortMap = mlx ? undefined :
+    const reasoningEffortMap = fixedModelProfile ? undefined :
       live?.reasoningEffortMap ??
       configuredModel?.reasoningEffortMap ??
       (provider.kind === "lmstudio-responses"
@@ -220,12 +243,13 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
       kind: "external",
       slug: catalogModel.slug,
       compactionModelHash: catalogModel.comp_hash,
-      upstreamModel: mlx ? upstreamModel : live?.upstreamId ?? upstreamModel,
+      upstreamModel: fixedModelProfile ? upstreamModel : live?.upstreamId ?? upstreamModel,
       providerId: provider.id,
       providerKind: provider.kind,
       baseUrl: provider.baseUrl,
       allowPrivateNetwork: provider.allowPrivateNetwork,
       toolsEnabled:
+        (!ollama || ollamaCertificationFingerprint !== undefined) &&
         (!mlx || mlxTools) && catalogModel.tool_mode === "direct" &&
         catalogModel.shell_type === "unified_exec",
       clientToolSearchEnabled:
@@ -235,6 +259,12 @@ function mixedExternalRoutes(config, assignments, discoveredModels) {
         catalogModel.supports_search_tool === true &&
         isCurrentBridgeCatalogModel(catalogModel),
       ...(mlx ? { mlxCapabilities: Object.freeze({ ...mlxCapabilities }) } : {}),
+      ...(ollamaThink ? { ollamaThinkByEffort: { ...ollamaThink.ollamaThinkByEffort } } : {}),
+      ...(ollamaWireModel ? {
+        ollamaWireModel,
+        ollamaCapabilities: Object.freeze({ ...live.capabilities }),
+        ...(ollamaCertificationFingerprint ? { ollamaCertificationFingerprint } : {}),
+      } : {}),
       model,
       ...(reasoningEffort ? { reasoningEffort } : {}),
       ...(reasoningEfforts?.length ? { reasoningEfforts: [...reasoningEfforts] } : {}),
@@ -343,6 +373,8 @@ export function buildProviderRegistry({
   mixedCatalog,
   config,
   discoveredModels,
+  certifiedModelSlugs = [],
+  codexClientVersion,
 } = {}) {
   const normalizedConfig = validateBridgeConfig(config);
   if (bundledCatalog !== undefined && mixedCatalog !== undefined) {
@@ -358,6 +390,8 @@ export function buildProviderRegistry({
         normalizedConfig,
         split.externalAssignments,
         discoveredModels,
+        certifiedModelSlugs,
+        codexClientVersion,
       )
     : configuredExternalRoutes(normalizedConfig);
   const routeMap = new Map();

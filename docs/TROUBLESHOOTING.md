@@ -74,8 +74,9 @@ manifest alone does not mean that Codex was updated.
 Setup needs Codex fully closed, its account model cache matching the installed
 client, and loaded external models at the configured provider. The default
 provider is LM Studio. If the app reports a provider unavailable, start its
-server; if it reports no loaded models, load a model before retrying. Installing
-Ollama alone does not satisfy the LM Studio default configuration.
+server. If it reports no loaded models, load a model before retrying. For
+Ollama, start its local server and select **Ollama** under **Config → Local
+provider**. [Local provider presets](CONFIGURATION.md#local-provider-presets).
 
 From 0.9.3, setup reports separate fixed messages for a refused connection,
 timeout, denied access during discovery, HTTP 401/403 authentication, and malformed or
@@ -144,6 +145,128 @@ provider settings when the extra `service_tier` line is the sole ownership
 conflict. If the block has other changes, the line is ambiguous, or status
 still reports a conflict, preserve the configuration and review the reported
 issue instead of moving further settings or bypassing the ownership check.
+
+## Local provider presets are unavailable
+
+Use PickerMux 0.50.0 or newer and fully quit Codex before reviewing and
+applying the preset. If PickerMux is paused, re-enable it or use the reviewed
+recovery below when offered. A changed configuration requires a fresh review.
+
+If you use a remote endpoint, custom URL path, provider credentials, or
+multiple configured providers, apply provider changes through the CLI.
+[Provider configuration changes](CONFIGURATION.md#provider-configuration-changes).
+
+### Restore a paused local-provider setup
+
+If PickerMux reports `suspension-conflict` while its backend is missing,
+0.50.1 can recover a verified paused local setup whose inert historical
+provider table has been removed. Fully quit Codex with **Command-Q**, keep
+the selected provider running, and choose it in **Config → Local provider**.
+Review and confirm the recovery, then reopen Codex.
+
+The review requires an unambiguous native Codex configuration and verified
+retained PickerMux settings and backup. If the previous launcher is still
+present, PickerMux checks it against its canonical launcher before adopting
+it. Recovery keeps unrelated native edits and the original uninstall backup.
+If the review is unavailable, use **Config → Check status** to identify the
+remaining configuration conflict.
+
+## Ollama models or output speed are missing
+
+Check that Ollama Desktop or `ollama serve` is running. Confirm that
+`/api/version` at `http://127.0.0.1:11434` reports Ollama 0.18.1 or newer,
+then compare the configured port and full tag against Ollama’s settings and
+`ollama list`. PickerMux requires an exact local text model tag and a context
+size within the model’s reported limit.
+
+If the adapter discovers the model but it is missing from Codex, fully quit
+Codex, apply the reviewed configuration or refresh the picker, then reopen
+Codex. If you used Ollama’s direct ChatGPT integration, turn off that
+integration in Ollama’s **Apps** while leaving Ollama Desktop running.
+[Ollama configuration and activation](CONFIGURATION.md#ollama).
+
+Open a new text chat in Codex, select the Ollama model, and send a short
+prompt. Wait for the response and the next PickerMux status poll.
+The menu’s **Output speed** needs Ollama to provide a valid generation
+duration and matching counts for the latest request. After a bridge restart,
+complete a new model request to obtain a fresh measurement.
+[Token usage and timing](MACOS_COMPANION.md#token-usage).
+
+## Ollama live activity or thinking is missing
+
+Check the versions of PickerMux.app and the installed backend in **Config**.
+Both must be at 0.52.0 or newer. Fully quit Codex before reviewing a backend
+update. Reopen Codex, select a local Ollama model, send a prompt, and open
+PickerMux’s menu while the request is running.
+
+If **Ollama activity** shows progress without thinking text, check the
+selected model’s reasoning setting in Codex and turn on **Show thinking** in
+the open menu. The display starts with the next thinking text Ollama sends.
+A short request can finish before the next live update. Exact counts and
+generation speed remain available in **Token usage** when Ollama reports
+them.
+[Ollama reasoning settings](CONFIGURATION.md#ollama-reasoning-settings).
+
+## PickerMux rejects an Ollama request before generation
+
+HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED` means PickerMux rejected that
+request before Ollama began generation. A certified model can hit this error
+if the request contains an unsupported shape.
+
+PickerMux 0.51.1 accepts larger function inventories within the existing
+request-size bounds and accepts valid Codex `request_country` metadata.
+PickerMux leaves that metadata out of the request to Ollama. Fully quit
+Codex, update the app and installed backend, then reopen Codex and retry
+the turn. Existing matching Direct receipts can be reused.
+
+If the request is still rejected, report the fixed code and app and backend
+versions. Keep the original request body private.
+
+## An Ollama request fails while generating
+
+Ollama can start `/api/chat` with HTTP 200 and then fail during generation.
+PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
+streams. Each Ollama response can request one tool. Codex can supply its
+result and let the model request another in the next response.
+
+| Code | Meaning |
+| --- | --- |
+| `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
+| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
+| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more than one call in a single model response. |
+| `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |
+| `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. |
+| `OLLAMA_TOOL_CALL_TRUNCATED` | Ollama reached the output limit while returning a tool call. |
+| `OLLAMA_STREAM_INCOMPLETE` | The Ollama stream ended without a valid completion frame. |
+
+To get these diagnostics, fully quit Codex and update PickerMux.app and its
+installed backend. Matching Direct receipts remain usable. Reopen Codex
+and retry the task from its current state. Earlier model requests in the
+same turn may already have run tools.
+
+If Codex is still using an older catalog, fully quit it with **Command-Q**,
+choose **Refresh picker** in PickerMux, then reopen Codex and start a short
+text chat with the Ollama model. Keep the server available while refreshing.
+
+A generic `UPSTREAM_RESPONSE_ERROR` can still indicate an unreadable or
+unsupported response. If you report a failure, share the fixed code, app
+and backend versions, and whether a new text chat reproduces it. Keep the
+raw provider log, requests, and responses private.
+[Ollama server logs](https://docs.ollama.com/troubleshooting).
+
+## Ollama follow-up turns fail
+
+If a plain Ollama text chat starts successfully and a later turn fails with
+`UNSUPPORTED_TOOL_CHOICE`, Codex may have added Page context. This can happen
+even with no Page open. Upgrade PickerMux and its installed backend to 0.50.3
+or newer. Fully quit Codex with **Command-Q**, choose **Refresh picker**,
+open Codex again, and retry in the same chat. PickerMux recognizes these Page
+context records and keeps their content outside the Ollama request.
+
+An Ollama chat can continue with previous text messages. If a text-only route
+encounters actual tool history, start a new Ollama text chat. To use the tools
+offered by Codex, choose a native model or complete
+[Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
 
 ## Companion buttons appear unresponsive
 
@@ -954,12 +1077,12 @@ cleanly offline.
 
 ## Installation completes but model certification does not
 
-Setup and direct installation automatically check discovered models without a
-valid tool receipt after activating the installation. The live tests can take
-several minutes per model, especially the long-context check. Progress shows
-the model number and current check; waiting updates every ten seconds show
-elapsed time, not an estimated completion percentage. Keep LM Studio and its
-models running and Codex fully closed throughout setup.
+Setup and direct installation automatically check eligible models from
+providers with automatic certification after activating the installation.
+Ollama runs live probes through its explicit certification action. The live
+tests can take several minutes per model, especially the long-context check.
+Progress shows the model number, current check, and elapsed time. Keep the
+configured provider and models available and Codex fully closed.
 
 If a test or recovery step fails, the installer retains the activated CLI and
 bridge but reports certification as incomplete and exits with status 1. A
@@ -981,13 +1104,13 @@ access. Tool certification does not itself grant filesystem permissions.
 
 ## A model is text-only
 
-That is the default for every newly discovered external model until its
-certification passes. Setup and install now attempt that automatically; models
-discovered later by refresh still need explicit certification. Run a live
-certification only when LM Studio and the target model are ready:
+That is the default for a newly discovered external model until its
+certification passes. Fully quit Codex and keep the configured provider and
+target model available before certifying.
 
 ```bash
 pickermux certify --model lmstudio/OWNER/MODEL
+pickermux certify --model 'ollama/MODEL:TAG'
 ```
 
 Certification first places the target behind a persistent request-time
@@ -1009,6 +1132,20 @@ the route is absent from both discovery and the live catalog; only then does it
 remove that model's pending barrier without fabricating a receipt. The
 `tool-certifications` doctor detail reports how many recovery operations remain
 pending.
+
+### Ollama tools are unavailable
+
+Confirm the installed PickerMux backend is 0.51.0 or newer and the local
+server is Ollama 0.40.18 or newer. The installed model must report tool
+calling and pass Direct certification. Start that check explicitly from
+**More actions → Certify models…** or
+`pickermux certify --model 'ollama/MODEL:TAG'`, then reopen Codex after a pass.
+
+An Ollama update, replacement model digest, or change to the certified
+settings requires a fresh check. Keep the local model available, fully quit
+Codex, and rerun certification. If a probe fails, use its fixed label and
+redacted error code when reporting it.
+[Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
 
 ## LM Studio certification returns only reasoning or the wrong answer
 

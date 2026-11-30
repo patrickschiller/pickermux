@@ -1,8 +1,6 @@
 # PickerMux Architecture
 
-This document describes PickerMux v0.41.0.
-It is intended for contributors, security reviewers, and users who want to
-understand what runs on their Mac.
+This guide explains what PickerMux runs on your Mac.
 
 ## Design goals
 
@@ -36,6 +34,7 @@ flowchart TB
     subgraph Providers[Upstream providers]
         Native[Native Codex backend]
         LM[LM Studio]
+        Ollama[Local Ollama]
         Other[Optional Responses-compatible provider]
         Kolibri[Managed MLX server]
     end
@@ -45,6 +44,7 @@ flowchart TB
     Bridge --> Registry
     Registry --> Native
     Registry --> LM
+    Registry --> Ollama
     Registry --> Other
     Registry --> Kolibri
     Sync --> Catalog
@@ -56,17 +56,74 @@ The service is installed as a user LaunchAgent. Its runtime copy lives outside
 the source checkout so macOS privacy protection on folders such as Documents
 does not break login-time startup.
 
-Configured external providers have three supported kinds. `lmstudio-responses`
+Configured external providers have four supported kinds. `lmstudio-responses`
 adds LM Studio-specific metadata discovery and request adapters.
 `openai-responses` supports explicitly configured local or remote Responses
 providers with a model allowlist verified through `/models`. Both route model
 requests through the Responses API and require exact model-bound certification
-before tool access. `mlx-chat-completions` is a separate experimental
-adapter for immutable local HF model profiles and reviewed Kolibri tools. General Chat Completions
-compatibility does not establish either contract. Automatic loaded-model discovery and the local context-compaction adapter
-remain LM Studio-specific; reviewed MLX tools can also certify Efficient Fidelity. The companion's
-first-install default is LM Studio; it also controls other providers activated
-through the CLI's custom configuration.
+before tool access. `ollama-chat` adapts the native Ollama chat API for
+local text and certified Direct tools. `mlx-chat-completions` is a separate experimental adapter
+for immutable local HF model profiles and reviewed Kolibri tools. Automatic
+loaded-model discovery and the local context-compaction adapter remain
+LM Studio-specific. Reviewed MLX tools can also certify Efficient Fidelity.
+The companion's integration switch defaults to LM Studio on first install.
+A separate Config action reviews the local LM Studio and Ollama presets.
+Custom provider configurations use the CLI.
+
+### Ollama text and Direct tools
+
+The `ollama-chat` adapter uses a literal IPv4 loopback HTTP origin and an
+explicit list of tagged model IDs. Discovery verifies the installed tag
+with `/api/tags` and confirms local text completion and model context limits
+with `/api/show`. The route uses Ollama’s local-only model selector and sends
+the configured context window as `num_ctx`. Ollama models enter the catalog
+without tools. Starting with Ollama 0.40.18, a model that advertises tools
+and has a verified digest is eligible for explicit Direct certification.
+PickerMux discovers the full digest through `/api/tags` and checks model
+details through `/api/show`.
+
+The Direct receipt binds the exact digest, Ollama version, endpoint, context,
+reasoning profile, and Codex version. For tool traffic the bridge checks the
+server version and uses `sha256:<full digest>:local` for `/api/chat`.
+This keeps tool authority on the tested artifact if the local tag changes.
+If that digest cannot be reached, the tool request fails. Setup and provider
+switching leave Ollama certification to an explicit action.
+
+For a certified request, the adapter flattens Codex function and namespace
+declarations to request-local native Ollama function names. It projects
+validated tool calls and their matching history back to the Responses
+contract. Only calls authorized for the current request can be emitted to
+Codex. When a live certified request includes tools, PickerMux instructs
+the model to emit at most one call and wait for its result. The adapter
+validates that limit on every Ollama response. A task can request more
+tools across successive model responses. Codex runs tools and owns approval.
+Ollama’s Direct mode covers function tools and matching tool results.
+[Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling).
+
+When `/api/show` advertises usable thinking controls, PickerMux publishes
+the mapped reasoning selections for that exact local route. Supported named
+levels use their Ollama values. Boolean thinking uses **None** for `false`
+and **High** for `true`, labelled **Thinking on (Ollama)**. Codex supplies
+the selection as the request’s `reasoning.effort`, and the adapter sends the
+matching `think` value. Missing or unrecognized thinking metadata leaves
+the route with its conservative `none` profile.
+[Ollama thinking controls](https://docs.ollama.com/capabilities/thinking).
+
+The adapter projects text instructions and full message history into
+`POST /api/chat`. It translates bounded UTF-8 NDJSON or JSON responses
+into the Responses format. Provider-visible data is limited to the local
+model selector, text messages, generation controls, streaming preference, and
+the function schemas and matching history authorized by Direct certification.
+The adapter validates the terminal Ollama frame before publishing usage.
+Its output timing comes from `eval_duration` and is associated with the same
+request as `prompt_eval_count` and `eval_count`.
+
+On follow-up turns, Codex Desktop can represent open and selected Page
+context as standalone `function_call_output` records. For Ollama, PickerMux
+removes only the reviewed Page record shapes with namespace `agent` and no
+call ID, before checking for tool history. Page bodies stay outside the Ollama
+request. Actual tool history and forced tool choices require a current Direct
+receipt and valid request schemas. Unrecognized output records are rejected.
 
 ### MLX model and tool boundary
 
@@ -167,12 +224,11 @@ External slugs must begin with their provider namespace, such as
 `lmstudio/qwen/qwen3.8-27b`. An unknown, differently cased, or prefix-only slug
 fails before an upstream request is opened.
 
-LM Studio catalog entries set `supports_reasoning_effort_updates` to false,
+LM Studio and Ollama catalog entries set `supports_reasoning_effort_updates` to false,
 independently of tool certification. Codex uses the selected reasoning effort
 on the request and filters `configuration_update` items from the outgoing
-copy of saved history. LM Studio can then validate the input without the
-native reasoning control. The provider effort mapping and compaction identity
-stay stable. See the [Codex request builder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/client.rs#L1143-L1147)
+copy of saved history. The adapters receive the selected effort without a
+native reasoning control in the message history. See the [Codex request builder](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/client.rs#L1143-L1147)
 and [effort selection](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/core/src/session/reasoning_effort.rs#L89-L105).
 
 ## Routing boundary
@@ -586,8 +642,28 @@ from response forwarding, retains only validated numeric usage, and records
 one outcome when the relay finishes. The observer is absent from native,
 standalone-search, and recognized certification paths. LM Studio's summary
 request is counted from its original provider response, once, before its
-compaction envelope is generated. Generic Responses providers retain their
-existing byte-preserving passthrough contract.
+compaction envelope is generated. Ollama’s terminal `prompt_eval_count` and
+`eval_count` become standard Responses usage. When present, validated Ollama
+`eval_duration` in nanoseconds supplies the transient generation measurement
+for `token-performance-v1`, using that protocol’s millisecond precision. For
+LM Studio, the bridge measures the upstream exchange from start to clean EOF
+with a monotonic clock. This duration includes prompt processing and transport.
+The bounded status record associates either measurement with the usage from
+that same request. Generic Responses providers retain their existing
+byte-preserving passthrough contract.
+
+A separate in-memory tracker projects the latest active Ollama request,
+its phase and elapsed time. The live estimate uses one token per four UTF-8
+bytes of streamed answer and thinking text and averages the rate across
+observed stream samples. The companion polls the dedicated capability-scoped
+endpoint while its menu is visible. The installed CLI checks the runtime
+identity before returning a progress payload. A short, renewed display
+lease allows a bounded tail of Ollama’s thinking text to reach the local
+companion. Closed views revoke the lease, and expiry clears it if the
+companion stops polling. The tracker is independent of the exact terminal
+counts and generation timing, which continue through the existing numeric
+health and usage projections.
+[Ollama streaming and thinking fields](https://docs.ollama.com/capabilities/thinking#stream-the-reasoning-trace).
 
 Only non-negative safe integer input/output counts are accepted. Total is
 their checked sum; a supplied provider total must agree. Cached input and
@@ -1190,6 +1266,16 @@ external-provider configuration. Resulting external models appear in the Codex
 model picker; the compact PickerMux menu presents providers and usage, not model
 inventory.
 
+The separate `local-provider-setup-v1` capability covers first setup from
+native Codex settings and eligible active installations. It exposes finite
+settings, preview, and apply actions for the two IPv4 loopback presets. Ollama
+settings contain exact tags and bounded context sizes. The apply action
+revalidates the reviewed profile, installation state and private service
+configuration before using the lifecycle transaction. It requires Codex
+fully closed. Only the chosen preset enters the active external-provider
+list. The private service configuration retains both presets for later use.
+The periodic status snapshot carries only a finite provider classification.
+
 Config exposes an explicit `full-refresh` action for a verified active, ready
 installation, including while Codex is running. It requires the same three
 native consent booleans as mismatch-driven `recover`, then delegates directly
@@ -1227,12 +1313,13 @@ model/request metadata. `token-usage-reset-v1` exposes only the explicit
 counts and retains the last request. Swift accepts both the previous finite
 status contracts, including memory-only v1 usage, and the new capability/field
 pair, validates all counts and provider IDs, and preserves usage while filtering
-actions. Optional `token-performance-v1` values remain a bounded volatile
-projection and are never added to the durable ledger. The presentation layer
-removes exactly provider ID `kolibri` from every usage/performance row; `lmstudio`
-remains visible as **LM Studio**, and backend telemetry remains unchanged. A
-performance row is labelled **Output speed** and exists only for a matching
-provider-specific latest-request measurement. Usage
+actions. Optional performance values remain a bounded volatile projection
+outside the durable ledger. The presentation layer shows proportions alongside
+exact input and output counts for the latest request and accumulated totals.
+It labels a matching generation-duration measurement **Output speed**, or a
+matching whole-request measurement **Request rate**. Provider IDs `lmstudio`
+and `ollama` appear as **LM Studio** and **Ollama**. The `kolibri` ID is
+filtered from the panel. Usage
 counters do not participate in
 notification transition identity. Failed probes produce partial results rather than
 raw errors. The app samples on a five-second polling cycle; backend deadlines

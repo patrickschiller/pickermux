@@ -4,12 +4,23 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { buildRelease } from "./build-release.mjs";
 import { buildCompanionIcon } from "./build-companion-icon.mjs";
 
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
+const HDIUTIL = "/usr/bin/hdiutil";
+const HDIUTIL_OPERATIONS = new Set(["create", "verify", "imageinfo", "attach", "detach", "info"]);
+const HDIUTIL_CAUSES = new Set([
+  "Resource busy", "No space left on device", "Permission denied", "Operation not permitted",
+  "No such file or directory", "File exists", "Read-only file system", "image not recognized",
+  "Device not configured", "no mountable file systems",
+]);
+const HDIUTIL_SIGNALS = new Set(["SIGABRT", "SIGBUS", "SIGILL", "SIGKILL", "SIGSEGV"]);
+const HDIUTIL_CREATE_BUSY = "HDIUTIL_CREATE_RESOURCE_BUSY";
+const HDIUTIL_CREATE_BACKOFF_MS = [1_000, 2_000];
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 async function exists(target) {
@@ -37,9 +48,33 @@ async function sourceFiles(directory) {
   return files;
 }
 
-export async function executeCommand(executable, arguments_, { cwd, environment, timeout = 300000 } = {}) {
+function diskImageCommandError(operation, reason, code, signal, diagnostic) {
+  const knownOperation = HDIUTIL_OPERATIONS.has(operation);
+  const command = knownOperation ? `hdiutil ${operation}` : "hdiutil";
+  let cause;
+  if (knownOperation && !reason && Number.isInteger(code)) {
+    const prefix = `hdiutil: ${operation} failed - `;
+    const text = diagnostic.toString("utf8");
+    const lines = text.split(/\r?\n/u).filter((line) => line.startsWith(prefix));
+    const candidate = lines.length === 1 ? lines[0].slice(prefix.length) : undefined;
+    if (HDIUTIL_CAUSES.has(candidate)) cause = candidate;
+    if (operation === "verify" && !cause) {
+      if (/^hdiutil: verify: checksum of "[^\r\n]+" is INVALID\r?$/mu.test(text)) cause = "invalid image checksum";
+      else if (/^hdiutil: verify: "[^\r\n]+" has no checksum\.\r?$/mu.test(text)) cause = "image checksum missing";
+      else if (/^hdiutil: verify: unable to recognize "[^\r\n]+" as a disk image\./mu.test(text)) cause = "image not recognized";
+    }
+  }
+  // The tool may include host paths in stderr. Only the reviewed cause and
+  // operation can leave this boundary, never a verbatim diagnostic line.
+  const detail = reason ?? cause ?? (HDIUTIL_SIGNALS.has(signal) ? signal : undefined);
+  const error = new Error(`The macOS ${command} failed${detail ? ` (${detail})` : ""}`);
+  if (operation === "create" && cause === "Resource busy") error.code = HDIUTIL_CREATE_BUSY;
+  return error;
+}
+
+export async function executeCommand(executable, arguments_, { cwd, environment, timeout = 300000, spawnImpl = spawn } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, arguments_, { cwd, env: environment, stdio: ["ignore", "pipe", "pipe"], shell: false });
+    const child = spawnImpl(executable, arguments_, { cwd, env: environment, stdio: ["ignore", "pipe", "pipe"], shell: false });
     let output = Buffer.alloc(0);
     let bytes = 0;
     let diagnostic = Buffer.alloc(0);
@@ -55,15 +90,20 @@ export async function executeCommand(executable, arguments_, { cwd, environment,
         bytes += value.length;
         if (bytes > 262144) stop("Compiler or signing tool exceeded its output limit");
         else if (stream === child.stdout) output = Buffer.concat([output, value]);
+        else if (executable === HDIUTIL) diagnostic = Buffer.concat([diagnostic, value]).subarray(-8192);
         else if (arguments_.includes("swiftc") || ["/usr/bin/lipo", "/usr/bin/plutil"].includes(executable)) diagnostic = Buffer.concat([diagnostic, value]).subarray(0, 8192);
       });
     }
     const timer = setTimeout(() => stop("Compiler or signing tool timed out"), timeout);
     child.once("error", () => { reason = "Unable to start the required macOS build tool"; });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       if (reason || code !== 0) {
+        if (executable === HDIUTIL) {
+          reject(diskImageCommandError(arguments_[0], reason, code, signal, diagnostic));
+          return;
+        }
         let message = reason ?? `The macOS ${path.basename(executable)} build or signing check failed`;
         if (!reason && diagnostic.length > 0) {
           let safeDiagnostic = diagnostic.toString("utf8");
@@ -77,6 +117,23 @@ export async function executeCommand(executable, arguments_, { cwd, environment,
       else resolve(output.toString("utf8"));
     });
   });
+}
+
+async function createCompanionDiskImage({ work, fileName, source, command, delay }) {
+  for (let attempt = 0; ; attempt += 1) {
+    // A failed create can leave a partial file. Give each attempt its own
+    // private destination so a retry cannot overwrite or publish those bytes.
+    const directory = path.join(work, `disk-image-create-${attempt + 1}`);
+    await mkdir(directory, { mode: 0o700 });
+    const candidate = path.join(directory, fileName);
+    try {
+      await command(HDIUTIL, ["create", "-volname", "PickerMux", "-srcfolder", source, "-fs", "HFS+", "-format", "UDZO", "-nospotlight", "-o", candidate]);
+      return candidate;
+    } catch (error) {
+      if (error?.code !== HDIUTIL_CREATE_BUSY || attempt === HDIUTIL_CREATE_BACKOFF_MS.length) throw error;
+    }
+    await delay(HDIUTIL_CREATE_BACKOFF_MS[attempt]);
+  }
 }
 
 function tarHeader(entryPath, size, mode, directory) {
@@ -214,7 +271,7 @@ async function detachDiskImage(diskImage, mountpoint, command, work) {
 
 export async function verifyCompanionDiskImage({ diskImage, bundle, work, command, release = false, developmentSigned = false }) {
   await regular(diskImage);
-  await command("/usr/bin/hdiutil", ["verify", diskImage]);
+  await command("/usr/bin/hdiutil", ["verify", "-nocache", diskImage]);
   if ((await command("/usr/bin/hdiutil", ["imageinfo", diskImage, "-format"])).trim() !== "UDZO") {
     throw new Error("Companion disk image must use the read-only UDZO format");
   }
@@ -257,7 +314,10 @@ export async function verifyCompanionDiskImage({ diskImage, bundle, work, comman
   }
 }
 
-export async function buildCompanion({ projectDirectory, outputDirectory, release = false, developmentSigned = false, environment = process.env, execute = executeCommand }) {
+export async function buildCompanion({
+  projectDirectory, outputDirectory, release = false, developmentSigned = false, environment = process.env,
+  execute = executeCommand, delay = wait,
+}) {
   if (release && developmentSigned) throw new Error("--release and --development-signed are mutually exclusive");
   if (process.platform !== "darwin" && execute === executeCommand) throw new Error("Companion builds require macOS and Apple command-line tools");
   if (!outputDirectory) throw new Error("--output is required");
@@ -354,17 +414,16 @@ export async function buildCompanion({ projectDirectory, outputDirectory, releas
       await command("/usr/bin/codesign", ["--verify", "--strict", "--deep", bundle]);
     }
     const diskImageName = `PickerMux-v${version}-macos-universal.dmg`;
-    const diskImage = path.join(staged, diskImageName);
     const diskImageSource = path.join(work, "disk-image-source");
     await mkdir(diskImageSource, { mode: 0o700 });
     // ditto preserves the app's extended metadata, including a stapled ticket;
     // mounted release checks below verify that it survives image packaging.
     await command("/usr/bin/ditto", [bundle, path.join(diskImageSource, "PickerMux.app")]);
     await symlink("/Applications", path.join(diskImageSource, "Applications"));
-    await command("/usr/bin/hdiutil", ["create", "-volname", "PickerMux", "-srcfolder", diskImageSource, "-fs", "HFS+", "-format", "UDZO", "-nospotlight", "-o", diskImage]);
+    const diskImage = await createCompanionDiskImage({ work, fileName: diskImageName, source: diskImageSource, command, delay });
     await regular(diskImage);
     await chmod(diskImage, 0o644);
-    await command("/usr/bin/hdiutil", ["verify", diskImage]);
+    await command("/usr/bin/hdiutil", ["verify", "-nocache", diskImage]);
     if (release) {
       await command("/usr/bin/codesign", ["--force", "--timestamp", "--sign", signing.identity, diskImage]);
       await command("/usr/bin/codesign", ["--verify", "--strict", diskImage]);
@@ -376,6 +435,7 @@ export async function buildCompanion({ projectDirectory, outputDirectory, releas
     }
     await verifyCompanionDiskImage({ diskImage, bundle, work, command, release, developmentSigned });
     const diskImageSha256 = sha256(await readFile(diskImage));
+    await rename(diskImage, path.join(staged, diskImageName));
     const archiveName = `PickerMux-v${version}-macos-universal.tar.gz`;
     const archive = await companionArchive(bundle);
     const archiveSha256 = sha256(archive);

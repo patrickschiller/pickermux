@@ -115,9 +115,13 @@ export async function installConfig(options) {
 
   const current = await readConfigFile(configPath);
   const changedDeactivation = reactivation?.changedDeactivation === true;
+  let suspension;
   if (reactivation) {
     assertReactivationPreview(current, configPath, statePath, reactivation.stateFile, reactivation.previewToken);
-    assertSuspendedConfiguration(current, reactivation.state, { allowDeactivatedChanges: changedDeactivation });
+    suspension = assertSuspendedConfiguration(current, reactivation.state, {
+      allowDeactivatedChanges: changedDeactivation,
+      allowMissingHistoricalAlias: reactivation.missingHistoricalAlias,
+    });
   }
   const integration = inspectRootIntegration(current.text);
   const integrationSwitchReceipt = integrationSwitchReceiptDetails.get(options.integrationSwitchReceipt);
@@ -131,9 +135,8 @@ export async function installConfig(options) {
   } else if (options.integrationSwitchReceipt !== undefined) {
     throw failure("INTEGRATION_PREVIEW_CHANGED", "The confirmed picker integration is no longer active.");
   }
-  const priorConfig = reactivation?.state.suspension.kind === "integration-toggle-v1"
-    ? removeDeactivatedHistoricalCompatibility(current.text, reactivation.state)
-    : removeHistoricalModelBridgeCompatibility(current.text, settings.provider.id);
+  const priorConfig = suspension?.historical ??
+    removeHistoricalModelBridgeCompatibility(current.text, settings.provider.id);
   const sourceBytes = priorConfig.removed
     ? Buffer.from(priorConfig.text, "utf8")
     : current.bytes;
@@ -489,16 +492,14 @@ export async function previewConfigIntegration(options = {}) {
       const state = parseState(stateFile.contents, settings.statePath);
       assertStateMatchesConfig(state, settings.configPath);
       if (state.suspension) {
-        const { changed, replacedPickerSettings } = assertSuspendedConfiguration(current, state, { allowDeactivatedChanges: true });
+        const { changed, replacedPickerSettings } = assertSuspendedConfiguration(current, state, {
+          allowDeactivatedChanges: true,
+          allowMissingHistoricalAlias: options.allowMissingHistoricalAlias === true,
+        });
         if (state.suspension.kind !== "integration-toggle-v1") return integrationPreview("conflict", false, false, [], previewToken);
         const changes = ["reactivate-integration", "retain-explicit-provider", "preserve-historical-chats"];
         if (changed) {
-          const ownership = await inventoryManagedConfigOwnership(options);
-          const captured = ownershipDetails(ownership).stateFile;
-          if (!captured || !sameFileSnapshot(stateFile.snapshot, captured.snapshot) || captured.sha256 !== stateFile.sha256) {
-            throw failure("STATE_CHANGED_CONCURRENTLY", "Managed configuration state changed during the reactivation preview.");
-          }
-          await readOwnershipBackup(ownership);
+          await validateReviewedPausedBackup(options, stateFile);
           changes.push("review-paused-config-changes", ...replacedPickerSettings);
         }
         return integrationPreview("none", true, true, changes, previewToken);
@@ -656,6 +657,15 @@ export async function inventoryDeactivatedConfigReactivation(options = {}) {
   return inventoryConfigurationReactivation(options, "integration-toggle-v1");
 }
 
+async function validateReviewedPausedBackup(options, stateFile) {
+  const ownership = await inventoryManagedConfigOwnership(options);
+  const captured = ownershipDetails(ownership).stateFile;
+  if (!captured || !sameFileSnapshot(stateFile.snapshot, captured.snapshot) || captured.sha256 !== stateFile.sha256) {
+    throw failure("STATE_CHANGED_CONCURRENTLY", "Managed configuration state changed during the reactivation review.");
+  }
+  await readOwnershipBackup(ownership);
+}
+
 async function inventoryConfigurationReactivation(options, kind) {
   const settings = normalizeOwnershipOptions(options);
   const ownership = await inventoryManagedConfigOwnership(settings);
@@ -664,7 +674,11 @@ async function inventoryConfigurationReactivation(options, kind) {
   if (!stateFile) throw failure("STATE_MISSING", "Full-refresh reactivation requires its retained configuration receipt.");
   const state = parseState(stateFile.contents, settings.statePath);
   const current = await readConfigFile(settings.configPath, { mustExist: true });
-  const { changed } = assertSuspendedConfiguration(current, state, { allowDeactivatedChanges: kind === "integration-toggle-v1" });
+  const deactivated = kind === "integration-toggle-v1";
+  const { changed, missingHistoricalAlias } = assertSuspendedConfiguration(current, state, {
+    allowDeactivatedChanges: deactivated,
+    allowMissingHistoricalAlias: deactivated && options.allowMissingHistoricalAlias === true,
+  });
   if (state.suspension.kind !== kind) throw failure("CONFIGURATION_SUSPENDED", "The integration is suspended by another lifecycle operation.");
   const previewToken = options.expectedPreviewToken;
   if (changed && previewToken === undefined) {
@@ -673,7 +687,9 @@ async function inventoryConfigurationReactivation(options, kind) {
   assertReactivationPreview(current, settings.configPath, settings.statePath, stateFile, previewToken);
   await readOwnershipBackup(ownership);
   const receipt = Object.freeze({});
-  reactivationReceiptDetails.set(receipt, { settings, ownership, state, stateFile, changedDeactivation: changed, previewToken });
+  reactivationReceiptDetails.set(receipt, {
+    settings, ownership, state, stateFile, changedDeactivation: changed, missingHistoricalAlias, previewToken,
+  });
   return receipt;
 }
 
@@ -1469,8 +1485,14 @@ export async function getConfigStatus(options) {
   }
 
   let state;
+  let stateFile;
   try {
-    state = await readState(statePath, { allowMissing: true });
+    stateFile = await readOwnedRegularFile(statePath, {
+      allowMissing: true,
+      requirePrivate: true,
+      label: "PickerMux configuration state",
+    });
+    state = stateFile && parseState(stateFile.contents, statePath);
   } catch (error) {
     return {
       installed: containsAnyManagedMarker(current.text),
@@ -1510,7 +1532,11 @@ export async function getConfigStatus(options) {
     inspectRootIntegration(current.text);
     if (state.suspension) {
       try {
-        const { changed } = assertSuspendedConfiguration(current, state, { allowDeactivatedChanges: true });
+        const { changed, missingHistoricalAlias } = assertSuspendedConfiguration(current, state, {
+          allowDeactivatedChanges: true,
+          allowMissingHistoricalAlias: options.allowMissingHistoricalAlias === true,
+        });
+        if (missingHistoricalAlias) await validateReviewedPausedBackup(options, stateFile);
         return {
           installed: false,
           healthy: true,
@@ -1941,16 +1967,24 @@ function integrationPreview(status, canApply, requiresConfirmation, changes, pre
   return { schemaVersion: 1, status, canApply, requiresConfirmation, changes, previewToken };
 }
 
-function assertSuspendedConfiguration(current, state, { allowDeactivatedChanges = false } = {}) {
+function assertSuspendedConfiguration(current, state, {
+  allowDeactivatedChanges = false,
+  allowMissingHistoricalAlias = false,
+} = {}) {
   if (!state.suspension) {
     throw failure("CONFIGURATION_NOT_SUSPENDED", "The managed configuration has no full-refresh suspension receipt.");
   }
   const deactivated = state.suspension.kind === "integration-toggle-v1";
-  const historical = deactivated && removeDeactivatedHistoricalCompatibility(current.text, state);
-  if (deactivated && (state.providerId !== HISTORICAL_MODEL_BRIDGE_PROVIDER_ID || !historical.removed)) {
+  const historical = deactivated ? removeDeactivatedHistoricalCompatibility(current.text, state) : undefined;
+  const changed = sha256(current.bytes) !== state.suspension.configSha256;
+  const missingHistoricalAlias = deactivated && !historical.removed &&
+    allowDeactivatedChanges && allowMissingHistoricalAlias && changed &&
+    typeof state.configExisted === "boolean";
+  if (deactivated && (
+    state.providerId !== HISTORICAL_MODEL_BRIDGE_PROVIDER_ID || (!historical.removed && !missingHistoricalAlias)
+  )) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "The exact historical provider alias could not be verified.");
   }
-  const changed = sha256(current.bytes) !== state.suspension.configSha256;
   if (!current.exists || (changed && !(deactivated && allowDeactivatedChanges)) || containsAnyManagedMarker(current.text)) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "Native configuration changed after full-refresh suspension. Review it before resuming.");
   }
@@ -1958,14 +1992,16 @@ function assertSuspendedConfiguration(current, state, { allowDeactivatedChanges 
   if (integration.foreign) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "The suspended configuration no longer has a native picker.");
   }
-  if (!changed) return { changed: false, replacedPickerSettings: [] };
+  if (!changed) return { changed: false, historical, missingHistoricalAlias, replacedPickerSettings: [] };
 
   // An edited OFF config may enter reactivation only through an exact reviewed
-  // snapshot. The historical block itself is still the only removable alias.
-  if (historical.configExisted !== state.configExisted || !current.bytes.equals(Buffer.from(current.text, "utf8"))) {
+  // snapshot. A missing alias leaves no bytes to remove or adopt.
+  if ((historical.removed && historical.configExisted !== state.configExisted) ||
+    !current.bytes.equals(Buffer.from(current.text, "utf8"))) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "The changed native configuration cannot be preserved exactly.");
   }
   assertNoHistoricalModelBridgeMarkerComments(historical.text);
+  if (missingHistoricalAlias) assertNoPartialProviderDefinition(historical.text);
   if (hasProviderDefinition(historical.text, "openai")) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "A custom definition shadows the native picker provider.");
   }
@@ -1976,7 +2012,10 @@ function assertSuspendedConfiguration(current, state, { allowDeactivatedChanges 
     assignments.some(({ key }) => !integration.keys.includes(key) || !Object.hasOwn(PAUSED_PICKER_REPLACEMENTS, key))) {
     throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "Native picker assignments cannot be replaced unambiguously.");
   }
-  return { changed, replacedPickerSettings: assignments.map(({ key }) => PAUSED_PICKER_REPLACEMENTS[key]) };
+  return {
+    changed, historical, missingHistoricalAlias,
+    replacedPickerSettings: assignments.map(({ key }) => PAUSED_PICKER_REPLACEMENTS[key]),
+  };
 }
 
 function locateSuspendedRestorationBoundary(source) {
@@ -2282,6 +2321,23 @@ function hasProviderDefinition(source, providerId) {
     }
   }
   return false;
+}
+
+function assertNoPartialProviderDefinition(source) {
+  for (const line of scanTomlLexicalLines(source).lines) {
+    const code = line.code.trim();
+    const table = code.startsWith("[");
+    const key = table ? code.slice(code.startsWith("[[") ? 2 : 1).trimStart() : code;
+    const first = parseTomlKeySegment(key, 0);
+    if (first?.value !== "model_providers") continue;
+    const remainder = key.slice(first.end).trimStart();
+    if (!table && !remainder.startsWith(".")) continue;
+    // A comma after a quoted value can belong to a multiline array entry.
+    if (table && remainder.startsWith(",")) continue;
+    if (!(table ? parseTomlTablePath(code) : parseTomlAssignmentKeyPath(code))) {
+      throw failure("CONFIGURATION_SUSPENSION_CONFLICT", "A partial provider definition prevents safe reactivation.");
+    }
+  }
 }
 
 function isProviderPath(path, providerId) {
