@@ -796,11 +796,15 @@ test("0.52.0 release notes distinguish live Ollama estimates and reported usage"
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
-test("0.52.1 release notes describe serial Ollama tool calls and specific stream errors", async (t) => {
+test("0.52.1 release notes describe the first public Ollama release and stream fixes", async (t) => {
   const value = await fixture(t, "0.52.1");
   const tag = "v0.52.1";
   const result = await prepareDmgRelease({ ...value, tag });
   const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /LM Studio through `\/v1`.*Ollama through native `\/api\/chat`.*`ollama serve`/u);
+  assert.match(body, /reasoning controls.*Direct tool access.*Codex executes tools/u);
+  assert.match(body, /Ollama activity.*approximate live output tokens and tokens per second.*Show thinking/u);
+  assert.match(body, /provider-reported counts and measured generation speed/u);
   assert.match(body, /one tool call at a time.*wait for Codex to supply each result/u);
   assert.match(body, /specific Ollama stream errors.*incomplete streams/u);
   assert.match(body, /matching Direct receipts can be reused/u);

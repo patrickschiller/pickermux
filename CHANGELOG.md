@@ -12,9 +12,17 @@ published as GitHub Releases.
 The 0.23.x and 0.24.x entries are local milestones included in the public
 0.30.0 release; they were not published separately.
 
+The entries from 0.42.0 through 0.52.0 are local milestones included in the
+public 0.52.1 release.
+
 ## [Unreleased]
 
 ## [0.52.1] - 2026-11-30
+
+The first public release with local Ollama support includes the native
+`/api/chat` adapter, separate LM Studio and Ollama presets, model-specific
+reasoning settings, Direct tool certification, and the Ollama live activity
+panel with token counts, generation speed, and optional thinking text.
 
 ### Fixed
 
@@ -24,7 +32,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   tool calls and for an incomplete Ollama stream. Existing matching Direct
   receipts remain usable.
 
-## [0.52.0] - 2026-11-30
+## 0.52.0 - 2026-11-30
 
 ### Added
 
@@ -35,7 +43,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   supplies. PickerMux clears the bounded view when the request ends or the
   menu closes and keeps thinking text out of saved usage and diagnostics.
 
-## [0.51.1] - 2026-11-30
+## 0.51.1 - 2026-11-30
 
 ### Fixed
 
@@ -46,7 +54,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   requests. Clarify that `OLLAMA_REQUEST_UNSUPPORTED` describes a rejected
   request. Matching tool certifications remain valid.
 
-## [0.51.0] - 2026-11-30
+## 0.51.0 - 2026-11-30
 
 ### Added
 
@@ -59,7 +67,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   approves the requested tools. Ollama handles tool calls through native
   `/api/chat`.
 
-## [0.50.3] - 2026-11-30
+## 0.50.3 - 2026-11-30
 
 ### Fixed
 
@@ -68,7 +76,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   Page records before routing to Ollama and continues to reject actual
   tool history and forced tool choices.
 
-## [0.50.2] - 2026-11-28
+## 0.50.2 - 2026-11-28
 
 ### Added
 
@@ -82,7 +90,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 - Report fixed diagnostic codes for Ollama generation failures and tool
   output on a text-only route, including responses that begin with HTTP 200.
 
-## [0.50.1] - 2026-11-28
+## 0.50.1 - 2026-11-28
 
 ### Fixed
 
@@ -92,7 +100,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   ownership, preserves unrelated Codex settings and the original restoration
   backup, and can adopt a verified canonical launcher left by PickerMux.
 
-## [0.50.0] - 2026-11-28
+## 0.50.0 - 2026-11-28
 
 ### Added
 
@@ -108,7 +116,7 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
   latest request and accumulated usage. Display measured Ollama generation
   speed and LM Studio’s whole-request rate in output tokens per second.
 
-## [0.42.0] - 2026-11-28
+## 0.42.0 - 2026-11-28
 
 Development build for local setup.
 
@@ -1331,14 +1339,6 @@ confirm the release date before tagging. See the
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
 [0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
-[0.52.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.0
-[0.51.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.1
-[0.51.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.0
-[0.50.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.3
-[0.50.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.2
-[0.50.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.1
-[0.50.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.0
-[0.42.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.42.0
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1
 [0.41.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.0

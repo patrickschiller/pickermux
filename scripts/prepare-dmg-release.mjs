@@ -14,8 +14,11 @@ const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
   "0.52.1": [
-    "- Guide certified Ollama models to emit one tool call at a time and wait for Codex to supply each result.",
-    "- Report specific Ollama stream errors for multiple, unadvertised, invalid or truncated calls and incomplete streams.",
+    "- Switch between LM Studio through `/v1` and local Ollama through native `/api/chat` in **Config → Local provider**. The Ollama CLI with `ollama serve` works by itself.",
+    "- Select the reasoning controls reported by each Ollama model. Eligible models on Ollama 0.40.18 or newer can earn Direct tool access through **Certify models…**. Codex executes tools and owns approvals.",
+    "- Follow the current request in **Ollama activity** with its phase, elapsed time, approximate live output tokens and tokens per second. Choose **Show thinking** while the menu is open to view the thinking the model streams.",
+    "- Compare input and output tokens for the last request and since reset. When available, completed Ollama requests show provider-reported counts and measured generation speed.",
+    "- Guide certified Ollama models to emit one tool call at a time and wait for Codex to supply each result. Report specific Ollama stream errors for multiple, unadvertised, invalid or truncated calls and incomplete streams.",
     "- Update the app and installed backend. Existing matching Direct receipts can be reused.",
   ],
   "0.52.0": [
