@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.52.1": [
+    "- Guide certified Ollama models to emit one tool call at a time and wait for Codex to supply each result.",
+    "- Report specific Ollama stream errors for multiple, unadvertised, invalid or truncated calls and incomplete streams.",
+    "- Update the app and installed backend. Existing matching Direct receipts can be reused.",
+  ],
   "0.52.0": [
     "- Follow the current Ollama request’s phase and elapsed time, with approximate live output tokens and tokens per second.",
     "- Choose **Show thinking** in **Ollama activity** to display the thinking Ollama supplies while this menu is open.",

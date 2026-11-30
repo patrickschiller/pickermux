@@ -224,13 +224,25 @@ versions. Keep the original request body private.
 
 ## An Ollama request fails while generating
 
-Version 0.50.2 distinguishes two Ollama response errors, even when
-`/api/chat` started with HTTP 200.
+Ollama can start `/api/chat` with HTTP 200 and then fail during generation.
+PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
+streams. Each Ollama response can request one tool. Codex can supply its
+result and let the model request another in the next response.
 
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
 | `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
+| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more than one call in a single model response. |
+| `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |
+| `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. |
+| `OLLAMA_TOOL_CALL_TRUNCATED` | Ollama reached the output limit while returning a tool call. |
+| `OLLAMA_STREAM_INCOMPLETE` | The Ollama stream ended without a valid completion frame. |
+
+To get these diagnostics, fully quit Codex and update PickerMux.app and its
+installed backend. Matching Direct receipts remain usable. Reopen Codex
+and retry the task from its current state. Earlier model requests in the
+same turn may already have run tools.
 
 If Codex is still using an older catalog, fully quit it with **Command-Q**,
 choose **Refresh picker** in PickerMux, then reopen Codex and start a short

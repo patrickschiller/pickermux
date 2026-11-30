@@ -493,6 +493,67 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
 });
 
+test("a late Ollama stream failure leaves prior tool results and usage intact", async (t) => {
+  const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
+  const headers = { "content-type": "application/x-ndjson" };
+  const identity = { model: OLLAMA_PINNED_MODEL };
+  const tools = [{ type: "function", name: "read_version", parameters: { type: "object", properties: {} } }];
+  const input = [{ type: "message", role: "user", content: "Compare the local and published versions" }];
+  const transcript = (response) => response.body.toString().split("\n")
+    .filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+  const nativeToolCall = (index, name = "read_version") => ({
+    id: `private-native-canary-${index}`, function: { index, name, arguments: {} },
+  });
+  const messageWith = (...calls) => ({ role: "assistant", content: "", tool_calls: calls });
+  const run = () => proxy.send({ model: OLLAMA_SLUG, input, tools, tool_choice: "auto", stream: true });
+
+  for (let step = 1; step <= 3; step += 1) {
+    proxy.fixtures.push({ headers, body: ndjson(
+      ollamaReply("Checking one source. ", identity),
+      ollamaTerminal("", { ...identity, message: messageWith(nativeToolCall(0)) }),
+    ) });
+    const response = await run();
+    assert.equal(response.status, 200);
+    const terminal = transcript(response).at(-1);
+    assert.equal(terminal.type, "response.completed");
+    const call = terminal.response.output.find((item) => item.type === "function_call");
+    assert.equal(call.name, "read_version");
+    input.push(...terminal.response.output, { type: "function_call_output", call_id: call.call_id, output: `Source ${step}` });
+  }
+
+  const cases = [
+    ["OLLAMA_MULTIPLE_TOOL_CALLS", [ollamaTerminal("", { ...identity,
+      message: messageWith(nativeToolCall(0), nativeToolCall(1)) })]],
+    ["OLLAMA_TOOL_CALL_NOT_ADVERTISED", [ollamaTerminal("", { ...identity,
+      message: messageWith(nativeToolCall(0, "private-unadvertised-canary")) })]],
+    ["OLLAMA_TOOL_CALL_INVALID", [ollamaTerminal("", { ...identity,
+      message: messageWith(nativeToolCall(9)) })]],
+    ["OLLAMA_TOOL_CALL_TRUNCATED", [ollamaTerminal("", { ...identity, done_reason: "length",
+      message: messageWith(nativeToolCall(0)) })]],
+    ["OLLAMA_STREAM_INCOMPLETE", []],
+  ];
+  for (const [code, tail] of cases) {
+    proxy.fixtures.push((response) => {
+      response.writeHead(200, headers);
+      response.write(ndjson(ollamaReply("Still checking. ", identity)));
+      setTimeout(() => response.end(ndjson(...tail)), 20);
+    });
+    const response = await run();
+    assert.equal(response.status, 200);
+    const events = transcript(response);
+    assert.ok(events.some((event) => event.type === "response.output_text.delta"));
+    assert.equal(events.at(-1).type, "response.failed");
+    assert.equal(events.at(-1).response.error.code, code);
+    assert.doesNotMatch(response.body.toString(), /canary|function_call|response\.completed/u);
+    assert.deepEqual(JSON.parse((await proxy.live(false)).body).progress, { schemaVersion: 1, activeRequests: 0, request: null });
+  }
+
+  const [usage] = (await proxy.health()).providers;
+  assert.equal(usage.requests, 8);
+  assert.equal(usage.unavailableRequests, 5);
+  assert.deepEqual(usage.totals, { inputTokens: 45, outputTokens: 24, totalTokens: 69 });
+});
+
 test("Ollama rejects outdated identities and unsupported tool inventories before generation", async (t) => {
   const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.19" });
   for (const body of [

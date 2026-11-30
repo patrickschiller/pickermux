@@ -796,6 +796,17 @@ test("0.52.0 release notes distinguish live Ollama estimates and reported usage"
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.52.1 release notes describe serial Ollama tool calls and specific stream errors", async (t) => {
+  const value = await fixture(t, "0.52.1");
+  const tag = "v0.52.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /one tool call at a time.*wait for Codex to supply each result/u);
+  assert.match(body, /specific Ollama stream errors.*incomplete streams/u);
+  assert.match(body, /matching Direct receipts can be reused/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

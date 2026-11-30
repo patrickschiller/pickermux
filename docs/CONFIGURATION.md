@@ -210,7 +210,9 @@ Setup and provider switching leave Ollama certification to this explicit
 action.
 
 Direct mode supplies the function schemas available to Codex for the task.
-Codex controls execution, sandbox rules, and approvals. Deferred Tool Search
+Each Ollama response can request one tool call. PickerMux 0.52.1 instructs
+the model to wait for that result before requesting another tool. Codex
+controls execution, sandbox rules, and approvals. Deferred Tool Search
 and context compaction are outside this Ollama mode.
 [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling),
 [PickerMux certification](TECHNICAL_GUIDE.md#tool-certification).
@@ -266,7 +268,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.52.0 checkout, run the
+2. From the PickerMux 0.52.1 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash

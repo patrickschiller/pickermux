@@ -14,6 +14,16 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-11-30
+
+### Fixed
+
+- Guide certified Ollama models to return one tool call at a time and wait for
+  Codex to supply its result before requesting another.
+- Report specific errors for multiple, unadvertised, invalid, or truncated
+  tool calls and for an incomplete Ollama stream. Existing matching Direct
+  receipts remain usable.
+
 ## [0.52.0] - 2026-11-30
 
 ### Added
@@ -1320,6 +1330,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
 [0.52.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.0
 [0.51.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.1
 [0.51.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.0

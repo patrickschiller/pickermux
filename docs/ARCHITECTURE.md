@@ -93,8 +93,11 @@ For a certified request, the adapter flattens Codex function and namespace
 declarations to request-local native Ollama function names. It projects
 validated tool calls and their matching history back to the Responses
 contract. Only calls authorized for the current request can be emitted to
-Codex. Codex runs tools and owns approval. Ollama’s Direct mode covers
-function tools and matching tool results.
+Codex. When a live certified request includes tools, PickerMux instructs
+the model to emit at most one call and wait for its result. The adapter
+validates that limit on every Ollama response. A task can request more
+tools across successive model responses. Codex runs tools and owns approval.
+Ollama’s Direct mode covers function tools and matching tool results.
 [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling).
 
 When `/api/show` advertises usable thinking controls, PickerMux publishes

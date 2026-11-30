@@ -172,8 +172,7 @@ one you applied. Use a custom configuration for multiple external providers.
 PickerMux 0.50.2 exposes the reasoning settings reported by each supported
 Ollama model in the Codex picker. For an on/off model, **High** means
 **Thinking on (Ollama)**.
-[Ollama reasoning settings](docs/CONFIGURATION.md#ollama-reasoning-settings),
-[Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
+[Ollama reasoning settings](docs/CONFIGURATION.md#ollama-reasoning-settings).
 
 PickerMux 0.50.3 lets Ollama text chats continue when Codex adds context
 from an open or selected Page. Type or paste into the chat any Page text
@@ -186,6 +185,11 @@ Certify models…** in PickerMux, or certify the exact model by CLI. After a
 pass, reopen Codex and select the certified model. Codex handles tool
 execution and approvals.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification).
+
+PickerMux 0.52.1 guides certified Ollama models to call tools one at a time
+and wait for each result. Specific errors identify a rejected tool call or
+incomplete stream. Existing matching Direct receipts remain usable.
+[Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 
 For HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED`, see the
 [Ollama request compatibility guide](docs/TROUBLESHOOTING.md#pickermux-rejects-an-ollama-request-before-generation).
