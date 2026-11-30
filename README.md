@@ -21,6 +21,21 @@ tokens per second, and optional thinking text.
 PickerMux is an unofficial community project, unaffiliated with OpenAI, Codex,
 or LM Studio.
 
+## Screenshots
+
+PickerMux 0.52.1 with example Ollama data.
+
+<table>
+  <tr>
+    <td align="center"><strong>Ollama live activity</strong></td>
+    <td align="center"><strong>Local provider settings</strong></td>
+  </tr>
+  <tr>
+    <td valign="top"><img src="assets/screenshots/pickermux-ollama-activity.png" alt="PickerMux menu with Ollama live token estimates, streamed thinking, and measured token usage" width="320"></td>
+    <td valign="top"><img src="assets/screenshots/pickermux-local-provider.png" alt="PickerMux Local provider settings with LM Studio and Ollama presets, loopback port, model tag, and context size" width="458"></td>
+  </tr>
+</table>
+
 ## Requirements
 
 - macOS 13+ on Apple silicon or Intel.
@@ -168,24 +183,6 @@ registered provider credentials. Afterwards, quit PickerMux and move its app
 to the Trash. Codex sign-in, chats, projects, and unrelated settings are
 retained. An old chat that keeps reconnecting may need
 [native-provider recovery](docs/TROUBLESHOOTING.md#reconnecting-in-an-old-chat-after-deactivation-or-uninstall).
-
-## Earlier previews
-
-<table>
-  <tr>
-    <td width="50%" align="center"><strong>Menu-bar companion (0.30.0)</strong></td>
-    <td width="50%" align="center"><strong>Codex model picker</strong></td>
-  </tr>
-  <tr>
-    <td valign="top"><img src="assets/screenshots/pickermux-companion.png" alt="PickerMux 0.30.0 menu preview with synthetic LM Studio token totals" width="320"></td>
-    <td valign="top"><img src="assets/screenshots/pickermux-model-picker.png" alt="Codex model picker with namespaced external models alongside native models" width="440"></td>
-  </tr>
-</table>
-
-[![36-second English explainer of routing and certified tools, with synthetic examples and no audio](assets/demo/pickermux-explainer-en.gif)](assets/demo/pickermux-explainer-en.mp4)
-
-[Download the explainer MP4](assets/demo/pickermux-explainer-en.mp4) ·
-[Media details](assets/demo/README.md)
 
 ## Help and contribute
 
