@@ -67,6 +67,10 @@ export function createCertificationProgress({
       const index = Object.keys(PROBES).indexOf(event.probe) + 1;
       if (index > probeCount) return;
       current = `${modelPrefix}check ${index}/${probeCount} - ${PROBES[event.probe]}`;
+    } else if (event.phase === "ollama-effort") {
+      if (!Number.isSafeInteger(event.effortIndex) || event.effortIndex < 1 ||
+        !Number.isSafeInteger(event.effortTotal) || event.effortTotal < event.effortIndex) return;
+      current = `${modelPrefix}checking additional Ollama reasoning setting ${event.effortIndex}/${event.effortTotal}`;
     } else if (event.phase === "publishing") {
       current = "Publishing the verified model catalog";
     } else if (event.phase === "model-passed" && ["direct", "efficient"].includes(event.mode)) {

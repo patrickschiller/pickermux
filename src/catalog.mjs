@@ -1,4 +1,5 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
 import {
   OLLAMA_BOOLEAN_THINKING_DESCRIPTION,
   OLLAMA_PLAIN_THINKING,
@@ -443,7 +444,7 @@ function catalogEntry(
     : OLLAMA_PLAIN_THINKING;
   if (mlx || ollama) {
     // A receipt cannot expand an unreviewed or legacy server protocol.
-    if (ollama || !supportsMlxTools(model.capabilities)) {
+    if (ollama ? !supportsOllamaTools(model.capabilities) : !supportsMlxTools(model.capabilities)) {
       certifiedForTools = false;
       certifiedForEfficientFidelity = false;
     }

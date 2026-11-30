@@ -200,7 +200,7 @@ Version 0.50.2 distinguishes two Ollama response errors, even when
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
-| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. For GitHub or shell tasks, choose a native Codex model or a tool-certified route with access to the required tools. |
+| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
 
 If Codex is still using an older catalog, fully quit it with **Command-Q**,
 choose **Refresh picker** in PickerMux, then reopen Codex and start a short
@@ -221,10 +221,10 @@ or newer. Fully quit Codex with **Command-Q**, choose **Refresh picker**,
 open Codex again, and retry in the same chat. PickerMux recognizes these Page
 context records and keeps their content outside the Ollama request.
 
-An Ollama chat can continue with previous text messages. If the chat contains
-actual tool calls or results from another model, start a new text chat for
-Ollama. For actions in GitHub, local files, or the shell, choose a native
-Codex model or a tool-certified route with access to the required tools.
+An Ollama chat can continue with previous text messages. If a text-only route
+encounters actual tool history, start a new Ollama text chat. To use the tools
+offered by Codex, choose a native model or complete
+[Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
 
 ## Companion buttons appear unresponsive
 
@@ -1035,12 +1035,12 @@ cleanly offline.
 
 ## Installation completes but model certification does not
 
-Setup and direct installation automatically check discovered models without a
-valid tool receipt after activating the installation. The live tests can take
-several minutes per model, especially the long-context check. Progress shows
-the model number and current check; waiting updates every ten seconds show
-elapsed time, not an estimated completion percentage. Keep LM Studio and its
-models running and Codex fully closed throughout setup.
+Setup and direct installation automatically check eligible models from
+providers with automatic certification after activating the installation.
+Ollama runs live probes through its explicit certification action. The live
+tests can take several minutes per model, especially the long-context check.
+Progress shows the model number, current check, and elapsed time. Keep the
+configured provider and models available and Codex fully closed.
 
 If a test or recovery step fails, the installer retains the activated CLI and
 bridge but reports certification as incomplete and exits with status 1. A
@@ -1062,13 +1062,13 @@ access. Tool certification does not itself grant filesystem permissions.
 
 ## A model is text-only
 
-That is the default for every newly discovered external model until its
-certification passes. Setup and install now attempt that automatically; models
-discovered later by refresh still need explicit certification. Run a live
-certification only when LM Studio and the target model are ready:
+That is the default for a newly discovered external model until its
+certification passes. Fully quit Codex and keep the configured provider and
+target model available before certifying.
 
 ```bash
 pickermux certify --model lmstudio/OWNER/MODEL
+pickermux certify --model 'ollama/MODEL:TAG'
 ```
 
 Certification first places the target behind a persistent request-time
@@ -1090,6 +1090,20 @@ the route is absent from both discovery and the live catalog; only then does it
 remove that model's pending barrier without fabricating a receipt. The
 `tool-certifications` doctor detail reports how many recovery operations remain
 pending.
+
+### Ollama tools are unavailable
+
+Confirm the installed PickerMux backend is 0.51.0 or newer and the local
+server is Ollama 0.40.18 or newer. The installed model must report tool
+calling and pass Direct certification. Start that check explicitly from
+**More actions → Certify models…** or
+`pickermux certify --model 'ollama/MODEL:TAG'`, then reopen Codex after a pass.
+
+An Ollama update, replacement model digest, or change to the certified
+settings requires a fresh check. Keep the local model available, fully quit
+Codex, and rerun certification. If a probe fails, use its fixed label and
+redacted error code when reporting it.
+[Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
 
 ## LM Studio certification returns only reasoning or the wrong answer
 

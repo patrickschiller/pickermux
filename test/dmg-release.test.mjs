@@ -750,6 +750,30 @@ test("0.50.3 release notes describe Ollama follow-ups without forwarding Page da
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.51.0 offers digest-bound Ollama Direct tools as a verified DMG update", async (t) => {
+  const version = "0.51.0";
+  const tag = `v${version}`;
+  const value = await fixture(t, version);
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /Ollama 0\.40\.18 or newer for Direct tools/u);
+  assert.match(body, /Certify models.*pickermux certify --model/u);
+  assert.match(body, /exact local model digest over `\/api\/chat`/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+
+  const downloadUrl = `https://github.com/patrickschiller/pickermux/releases/download/${tag}/${PICKERMUX_DMG_ASSET}`;
+  const release = {
+    tag_name: tag, draft: false, prerelease: false, body,
+    assets: [{ name: PICKERMUX_DMG_ASSET, browser_download_url: downloadUrl }],
+  };
+  assert.deepEqual(await checkForCompanionUpdate({
+    currentVersion: "0.50.3", fetchImpl: async () => Response.json(release),
+  }), {
+    status: "available", distribution: "dmg", currentVersion: "0.50.3", targetVersion: version,
+    assets: { [PICKERMUX_DMG_ASSET]: downloadUrl }, diskImageSha256: result.sha256,
+  });
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

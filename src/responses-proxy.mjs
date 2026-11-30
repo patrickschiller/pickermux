@@ -1,4 +1,6 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
+import { ollamaPinnedModel, supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { verifyOllamaToolServer } from "./ollama-discovery.mjs";
 
 import dns from "node:dns";
 import http from "node:http";
@@ -302,6 +304,8 @@ const PUBLIC_ERROR_CODES = new Set([
   "NOT_FOUND",
   "OLLAMA_GENERATION_FAILED",
   "OLLAMA_REQUEST_UNSUPPORTED",
+  "OLLAMA_REQUIRED_TOOL_NOT_CALLED",
+  "OLLAMA_TOOL_IDENTITY_CHANGED",
   "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
   "PROVIDER_CREDENTIAL_UNAVAILABLE",
   "SEARCH_MODEL_UNAVAILABLE",
@@ -987,7 +991,8 @@ function externalBody(body, route, maxBytes, {
   }
 
   const mlxTools = route.providerKind === "mlx-chat-completions" && supportsMlxTools(route.mlxCapabilities);
-  const toolsEnabled = route.providerKind !== "ollama-chat" &&
+  const ollamaTools = route.providerKind === "ollama-chat" && supportsOllamaTools(route.ollamaCapabilities);
+  const toolsEnabled = (route.providerKind !== "ollama-chat" || ollamaTools) &&
     (route.providerKind !== "mlx-chat-completions" || mlxTools) &&
     (route.toolsEnabled === true || certificationRequest);
   const rewritten = { ...body, model: route.upstreamModel };
@@ -1054,6 +1059,14 @@ function externalBody(body, route, maxBytes, {
   if (!toolsEnabled) {
     enforceTextOnlyRequest(rewritten, body);
     toolCodec = createTextOnlyToolResponseCodec();
+  }
+  if (ollamaTools && toolsEnabled) {
+    if (hasAdditionalToolsInventory(body.input) || hasToolSearchDefinition(body.tools) || hasToolSearchHistory(body.input)) {
+      throw new ResponsesProxyError("Ollama Direct accepts only the current function inventory", {
+        statusCode: 400, code: "UNSUPPORTED_TOOL_TYPE",
+      });
+    }
+    toolCodec = normalizeLmStudioToolRequest(rewritten, body);
   }
   if (route.providerKind === "lmstudio-responses" || mlxTools) {
     if (Object.hasOwn(body, "tools") && !Array.isArray(body.tools)) {
@@ -1344,7 +1357,9 @@ function publicProxyError(error) {
     NOT_FOUND: "Endpoint not found",
     OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
     OLLAMA_REQUEST_UNSUPPORTED: "This Ollama model supports local text chat; start a new chat for requests with tool history, attachments or compacted context",
-    OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call on a text-only route. Choose a native Codex model or a tool-certified provider for tasks requiring tools",
+    OLLAMA_REQUIRED_TOOL_NOT_CALLED: "Ollama completed the response without the required tool call",
+    OLLAMA_TOOL_IDENTITY_CHANGED: "The certified Ollama runtime is unavailable or has changed. Start the reviewed server or refresh the picker and certify again",
+    OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call without authority for this request. Check the model's tool certification and retry",
     UNKNOWN_MODEL: "The requested model is not configured",
     UPSTREAM_ABORTED: "The upstream response ended unexpectedly",
     UPSTREAM_HEADERS_TIMEOUT: "The upstream service did not send response headers before the time limit",
@@ -1995,11 +2010,15 @@ export function createResponsesProxy({
         }
       } else {
         const ollama = route.providerKind === "ollama-chat";
+        const ollamaToolRequest = ollama && (route.toolsEnabled === true || certificationRequest);
+        const ollamaWireModel = ollamaToolRequest ? ollamaPinnedModel(route.ollamaCapabilities) : undefined;
         try {
           await externalRequestGate({
             publicModelId: decoded.model,
             certificationRequest,
             requiresDirectReceipt: route.toolsEnabled === true,
+            ...(ollama && route.toolsEnabled === true && !certificationRequest
+              ? { requiredDirectFingerprint: route.ollamaCertificationFingerprint } : {}),
             requiresEfficientFidelityReceipt:
               route.clientToolSearchEnabled === true,
           });
@@ -2018,8 +2037,9 @@ export function createResponsesProxy({
           base.protocol !== "http:" || base.hostname !== "127.0.0.1" ||
           base.pathname !== "/" || route.allowPrivateNetwork !== true ||
           route.credentialEnv !== undefined || route.credentialKeychain === true ||
-          route.toolsEnabled === true || route.clientToolSearchEnabled === true ||
-          path !== "/v1/responses" || certificationRequest
+          route.clientToolSearchEnabled === true || path !== "/v1/responses" ||
+          (ollamaToolRequest && (!ollamaWireModel || ollamaWireModel !== route.ollamaWireModel ||
+            (!certificationRequest && !route.ollamaCertificationFingerprint)))
         )) {
           throw new ResponsesProxyError("The local Ollama protocol does not support this request", {
             statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
@@ -2091,11 +2111,23 @@ export function createResponsesProxy({
           }
           outboundBody = createOllamaChatRequest(normalized, route, {
             maxBytes: limits.requestBodyBytes,
+            allowTools: ollamaToolRequest,
+            toolCodec: responseCodec,
           });
+          if (ollamaToolRequest && !await verifyOllamaToolServer({
+            baseUrl: base.origin, capabilities: route.ollamaCapabilities,
+          }).catch(() => false)) {
+            throw new ResponsesProxyError("The Ollama runtime does not match certification", {
+              statusCode: 503, code: "OLLAMA_TOOL_IDENTITY_CHANGED",
+            });
+          }
           target = new URL("/api/chat", base);
           ollamaResponse = {
             model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
             reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
+            ...(ollamaToolRequest ? {
+              ollamaWireModel, toolCodec: responseCodec, requireToolCall: normalized.tool_choice === "required",
+            } : {}),
           };
         }
         if (route.providerKind === "mlx-chat-completions") {

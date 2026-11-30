@@ -84,8 +84,11 @@ test("only fixed progress labels and numeric counts can reach output", () => {
   progress.onProgress({ phase: "model", index: 1, total: 1, probeCount: 7, model: "private-secret" });
   progress.onProgress({ phase: "probe", probe: "text", body: "private-secret" });
   progress.onProgress({ phase: "probe", probe: "toolSearch" });
+  progress.onProgress({ phase: "ollama-effort", effortIndex: "private-secret", effortTotal: 3 });
+  progress.onProgress({ phase: "ollama-effort", effortIndex: 1, effortTotal: 3, model: "private-secret" });
   progress.stop();
   assert.match(progress.output.join(""), /check 1\/7 - Text response/u);
+  assert.match(progress.output.join(""), /Model 1\/1: checking additional Ollama reasoning setting 1\/3/u);
   assert.doesNotMatch(progress.output.join(""), /private-secret|check 8/u);
 });
 

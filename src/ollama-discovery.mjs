@@ -3,6 +3,9 @@ import {
   DiscoveryHttpError,
   classifyDiscoveryFailure,
 } from "./discovery.mjs";
+import {
+  OLLAMA_TOOL_PROTOCOL, normalizeOllamaModelDigest, ollamaPinnedModel, supportsOllamaToolVersion,
+} from "./ollama-capabilities.mjs";
 import { measureOllamaThinkProfile } from "./ollama-thinking.mjs";
 
 const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024;
@@ -92,6 +95,14 @@ function validateModelDetails(details, model) {
   }
 }
 
+/** Check the protocol that resolved the pinned manifest during certification. */
+export async function verifyOllamaToolServer({ baseUrl, capabilities, fetchImpl = fetch }) {
+  const reply = await fetchDiscoveryJson({
+    baseUrl, path: "/api/version", fetchImpl, signal: AbortSignal.timeout(2_500),
+  });
+  return isObject(reply) && reply.version === capabilities.ollamaVersion;
+}
+
 export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
   const signal = AbortSignal.timeout(timeoutMs);
   const fetchJson = (path, body) =>
@@ -117,6 +128,24 @@ export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
       // without it, even when the unqualified tag appears in the inventory.
       const details = await fetchJson("/api/show", { model: model.id + ":local" });
       validateModelDetails(details, model);
+      let capabilities = {};
+      let thinking = measureOllamaThinkProfile(details);
+      const digest = normalizeOllamaModelDigest(matches[0].digest);
+      if (digest && supportsOllamaToolVersion(version.version) && details.capabilities.includes("tools")) {
+        const candidate = {
+          ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ollamaModelDigest: digest, ollamaVersion: version.version,
+        };
+        try {
+          const pinned = await fetchJson("/api/show", { model: ollamaPinnedModel(candidate) });
+          validateModelDetails(pinned, model);
+          if (pinned.capabilities.includes("tools")) {
+            capabilities = candidate;
+            thinking = measureOllamaThinkProfile(pinned);
+          }
+        } catch {
+          // Older or incompatible digest lookups leave the normal text route usable.
+        }
+      }
       models.push({
         id: model.slug,
         upstreamId: model.id,
@@ -127,8 +156,8 @@ export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
         type: "llm",
         contextWindow: model.contextWindow,
         source: "ollama-chat",
-        capabilities: {},
-        ...measureOllamaThinkProfile(details),
+        capabilities,
+        ...thinking,
       });
     }
     return models;

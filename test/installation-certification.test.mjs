@@ -274,7 +274,7 @@ test("reviewed MLX protocols are eligible for the complete installation certific
   assert.deepEqual(transactions[0].targetModelIds, [model.id]);
 });
 
-test("Ollama-only installation skips tool probes and mixed installation scopes them to other providers", async (t) => {
+test("installation leaves Ollama tools for explicit certification and only reviewed local models qualify", async (t) => {
   const { input, dependencies, models, transactions } = await fixture(t);
   const ollama = { id: "ollama", kind: "ollama-chat" };
   const local = {
@@ -284,25 +284,52 @@ test("Ollama-only installation skips tool probes and mixed installation scopes t
     type: "llm",
     contextWindow: 4_096,
   };
+  const reviewed = {
+    ...local,
+    id: "ollama/reviewed-tool-model:latest",
+    upstreamId: "reviewed-tool-model:latest",
+    capabilities: {
+      ollamaToolProtocol: "pickermux-ollama-chat-tools-v1",
+      ollamaModelDigest: `sha256:${"a".repeat(64)}`,
+      ollamaVersion: "0.40.18",
+    },
+  };
   const ollamaInput = {
     ...input, config: { ...input.config, providers: [ollama] },
   };
   const ollamaDependencies = {
     ...dependencies,
-    discoverImpl: async () => ({ models: [local] }),
-    listPendingImpl: async () => [],
+    discoverImpl: async () => ({ models: [local, reviewed] }),
+    listPendingImpl: async () => [reviewed.id],
   };
   const skipped = await certify(ollamaInput, ollamaDependencies);
   assert.equal(skipped.textOnly, 1);
   assert.deepEqual(skipped.certified, []);
   await assert.rejects(
     certify({ ...ollamaInput, all: false, onlyUncertified: false, model: local.id }, ollamaDependencies),
-    /Ollama models support text-only requests/u,
+    /no reviewed tool protocol identity/u,
   );
   assert.equal(transactions.length, 0);
 
+  await certify({ ...ollamaInput, onlyUncertified: false }, ollamaDependencies);
+  assert.deepEqual(transactions[0].targetModelIds, [reviewed.id]);
+  assert.equal(transactions[0].exactModelSet, false);
+  await certify({
+    ...ollamaInput, all: false, onlyUncertified: false, directOnly: true, model: reviewed.id,
+  }, ollamaDependencies);
+  assert.deepEqual(transactions[1].targetModelIds, [reviewed.id]);
+  assert.equal(transactions[1].directOnly, true);
+
   await certify({
     ...input, config: { ...input.config, providers: [...input.config.providers, ollama] },
-  }, { ...dependencies, discoverImpl: async () => ({ models: [...models, local] }) });
-  assert.deepEqual(transactions[0].targetModelIds, models.slice(2).map((entry) => entry.id));
+  }, { ...dependencies, discoverImpl: async () => ({ models: [...models, local, reviewed] }) });
+  assert.deepEqual(transactions[2].targetModelIds, models.slice(2).map((entry) => entry.id));
+
+  const bothPending = { ...ollamaDependencies, listPendingImpl: async () => [reviewed.id, local.id] };
+  await certify({ ...ollamaInput, onlyUncertified: false }, bothPending);
+  assert.deepEqual(transactions[3].targetModelIds, [reviewed.id]);
+  assert.deepEqual(transactions[3].ollamaTextOnlyRecoveryModelIds, [local.id]);
+  await certify({ ...ollamaInput, all: false, onlyUncertified: false, model: local.id }, bothPending);
+  assert.deepEqual(transactions[4].targetModelIds, []);
+  assert.deepEqual(transactions[4].ollamaTextOnlyRecoveryModelIds, [local.id]);
 });

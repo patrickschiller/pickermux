@@ -96,9 +96,17 @@ explicitly allowlisted, tagged text models. Discovery verifies the
 provider's local model selector and the model's reported context capacity.
 Inference includes the `:local` selector on every request so a tag that
 changes to a cloud alias fails at Ollama. PickerMux constructs the provider
-request from text messages and bounded generation controls. The route
-always has text-only authority, with fixed, redacted errors for unsupported
-responses. Token telemetry carries only counts and a generation duration.
+request from text messages and bounded generation controls. Tool authority
+requires explicit Direct certification and a checked Ollama version of 0.40.18
+or newer. The receipt binds the model digest, Ollama version, endpoint,
+context, reasoning profile, and Codex version. Tool requests use the full
+local digest. A digest or version mismatch closes the tool route.
+
+The adapter sends only function declarations and matching history authorized
+for that request. It validates model tool calls before returning them to
+Codex for execution. Codex controls sandbox and approval. Unsupported
+responses use fixed redacted errors. Token telemetry carries counts and a
+generation duration.
 
 The menu's local provider selector accepts a provider kind, a loopback port,
 and bounded Ollama model entries. It stores both reviewed presets in the

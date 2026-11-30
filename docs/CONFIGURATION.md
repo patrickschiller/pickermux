@@ -101,10 +101,10 @@ Progress and waiting updates go to stderr, including when `--json` is selected; 
 one JSON result with a `certification.status` of `complete` or `incomplete`.
 An incomplete certification exits with status 1 while retaining the activated
 installation and the existing certification recovery boundary. Ordinary
-`refresh` does not submit certification prompts.
-
-Ollama, legacy MLX servers, and generic HF profiles without a reviewed tool
-protocol are text-only and excluded from tool certification.
+`refresh` does not submit certification prompts. Ollama starts certification
+through the explicit [Ollama tool certification](#ollama-tool-certification) action.
+Legacy MLX servers and generic HF profiles without a reviewed tool protocol
+are text-only.
 
 ## Local provider presets
 
@@ -186,6 +186,35 @@ Ollama or its models, fully quit Codex, refresh the PickerMux picker, and
 reopen Codex to load the available settings.
 [Ollama thinking controls](https://docs.ollama.com/capabilities/thinking).
 
+### Ollama tool certification
+
+Direct tools require PickerMux 0.51.0, Ollama 0.40.18 or newer, and an installed
+local model that reports tool calling and passes PickerMux’s live checks.
+Use Ollama 0.18.1 or newer for text chat.
+
+Keep Ollama running and fully quit Codex with **Command-Q**. Choose **More
+actions → Certify models…** in PickerMux to test eligible configured models.
+To test just one, run `pickermux certify --model 'ollama/MODEL:TAG'` with its
+exact picker slug. After a pass, reopen Codex and select that model.
+
+Certification runs the full matrix at the model’s default reasoning effort.
+At every other effort offered in the picker, it checks a streamed tool call
+and verifies a follow-up that uses the tool result. All checks must pass
+before the model gains tools.
+
+The receipt binds the model digest, endpoint, Ollama version, configured
+context and reasoning profile, and Codex client version. Repeat certification
+after any bound value changes. A failed or interrupted probe can leave the
+model in text-only mode or behind the recovery barrier until you retry.
+Setup and provider switching leave Ollama certification to this explicit
+action.
+
+Direct mode supplies the function schemas available to Codex for the task.
+Codex controls execution, sandbox rules, and approvals. Deferred Tool Search
+and context compaction are outside this Ollama mode.
+[Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling),
+[PickerMux certification](TECHNICAL_GUIDE.md#tool-certification).
+
 Use [Local provider presets](#local-provider-presets) for menu setup. Use the
 example below for a custom or multi-provider configuration.
 
@@ -237,7 +266,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.50.3 checkout, run the
+2. From the PickerMux 0.51.0 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash
@@ -257,8 +286,8 @@ settings from the Ollama provider and its models.
 
 Text chats use Ollama’s native `/api/chat`, with streaming responses translated
 into Codex’s Responses events. Start a new chat for the first test. The adapter
-supports text prompts, text history, and generated text. Use a native Codex
-model or a tool-certified route for GitHub and shell tasks.
+supports text prompts, text history, and generated text. To use functions in
+Codex with the selected Ollama model, run its Direct certification.
 [Ollama response errors](TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 
 The menu uses Ollama’s `prompt_eval_count` and `eval_count`. The output count

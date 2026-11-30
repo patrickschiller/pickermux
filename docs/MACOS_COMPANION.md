@@ -255,7 +255,7 @@ The menu offers actions according to the current validated state:
 | Refresh picker | Run the ordinary transaction with Codex fully closed. It does not quit Codex or submit certification prompts. |
 | Open Codex | Open Codex after the ready integration and active CLI have been verified. A refreshed catalog is loaded at app startup. |
 | Full refresh… (Config) | Confirm two graceful quits, possible task interruption, and invalidation of earlier encrypted compaction continuations, then schedule the independent receipt-bound recovery helper. |
-| Certify models… | Confirm live provider probes for the discovered models. Keep Codex closed and configured models available; allow several minutes per model. |
+| Certify models… | Confirm live probes for eligible discovered models, including local Ollama Direct candidates. Keep Codex closed and configured models available. |
 | Check status (Config) | Refresh the bounded installation and Codex snapshot without provider inference. |
 | Check installation (Config) | Run the deterministic doctor without live inference. |
 | Installation details (Config) | Show the bounded setup, version, service, and compatibility details returned by status. |

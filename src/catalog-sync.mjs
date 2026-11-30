@@ -63,6 +63,7 @@ export async function syncBridgeCatalog({
   rollbackWriteImpl = replaceCatalogAtomicIfCurrent,
   reconcileSelectionImpl = async () => ({ changed: false }),
   certificationResolver = async () => [],
+  codexClientVersion,
   assertPublishAllowed = async () => {},
 } = {}) {
   if (!registryController || typeof registryController.replace !== "function") {
@@ -93,6 +94,8 @@ export async function syncBridgeCatalog({
     mixedCatalog: nextCatalog,
     config,
     discoveredModels: discovery.models,
+    certifiedModelSlugs,
+    codexClientVersion,
   });
   assertMatchingRegistry(nextCatalog, nextRegistry);
 
@@ -167,6 +170,7 @@ export function createCatalogSynchronizer({
   discoverImpl = discoverBridgeModels,
   reconcileSelectionImpl = async () => ({ changed: false }),
   certificationResolver = async () => [],
+  codexClientVersion,
   assertPublishAllowed = async () => {},
   onUpdate = () => {},
   onError = () => {},
@@ -200,6 +204,7 @@ export function createCatalogSynchronizer({
         registryController,
         reconcileSelectionImpl,
         certificationResolver,
+        codexClientVersion,
         discoverImpl,
         assertPublishAllowed,
       });

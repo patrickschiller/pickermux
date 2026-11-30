@@ -62,7 +62,7 @@ adds LM Studio-specific metadata discovery and request adapters.
 providers with a model allowlist verified through `/models`. Both route model
 requests through the Responses API and require exact model-bound certification
 before tool access. `ollama-chat` adapts the native Ollama chat API for
-local text models. `mlx-chat-completions` is a separate experimental adapter
+local text and certified Direct tools. `mlx-chat-completions` is a separate experimental adapter
 for immutable local HF model profiles and reviewed Kolibri tools. Automatic
 loaded-model discovery and the local context-compaction adapter remain
 LM Studio-specific. Reviewed MLX tools can also certify Efficient Fidelity.
@@ -70,14 +70,32 @@ The companion's integration switch defaults to LM Studio on first install.
 A separate Config action reviews the local LM Studio and Ollama presets.
 Custom provider configurations use the CLI.
 
-### Ollama text route
+### Ollama text and Direct tools
 
 The `ollama-chat` adapter uses a literal IPv4 loopback HTTP origin and an
 explicit list of tagged model IDs. Discovery verifies the installed tag
 with `/api/tags` and confirms local text completion and model context limits
 with `/api/show`. The route uses Ollama’s local-only model selector and sends
 the configured context window as `num_ctx`. Ollama models enter the catalog
-with a text-only profile and are excluded from tool certification.
+without tools. Starting with Ollama 0.40.18, a model that advertises tools
+and has a verified digest is eligible for explicit Direct certification.
+PickerMux discovers the full digest through `/api/tags` and checks model
+details through `/api/show`.
+
+The Direct receipt binds the exact digest, Ollama version, endpoint, context,
+reasoning profile, and Codex version. For tool traffic the bridge checks the
+server version and uses `sha256:<full digest>:local` for `/api/chat`.
+This keeps tool authority on the tested artifact if the local tag changes.
+If that digest cannot be reached, the tool request fails. Setup and provider
+switching leave Ollama certification to an explicit action.
+
+For a certified request, the adapter flattens Codex function and namespace
+declarations to request-local native Ollama function names. It projects
+validated tool calls and their matching history back to the Responses
+contract. Only calls authorized for the current request can be emitted to
+Codex. Codex runs tools and owns approval. Ollama’s Direct mode covers
+function tools and matching tool results.
+[Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling).
 
 When `/api/show` advertises usable thinking controls, PickerMux publishes
 the mapped reasoning selections for that exact local route. Supported named
@@ -91,7 +109,8 @@ the route with its conservative `none` profile.
 The adapter projects text instructions and full message history into
 `POST /api/chat`. It translates bounded UTF-8 NDJSON or JSON responses
 into the Responses format. Provider-visible data is limited to the local
-model selector, text messages, generation controls, and streaming preference.
+model selector, text messages, generation controls, streaming preference, and
+the function schemas and matching history authorized by Direct certification.
 The adapter validates the terminal Ollama frame before publishing usage.
 Its output timing comes from `eval_duration` and is associated with the same
 request as `prompt_eval_count` and `eval_count`.
@@ -100,8 +119,8 @@ On follow-up turns, Codex Desktop can represent open and selected Page
 context as standalone `function_call_output` records. For Ollama, PickerMux
 removes only the reviewed Page record shapes with namespace `agent` and no
 call ID, before checking for tool history. Page bodies stay outside the Ollama
-request. Actual tool history, forced tool choices, and unrecognized output
-records still fail the tool boundary.
+request. Actual tool history and forced tool choices require a current Direct
+receipt and valid request schemas. Unrecognized output records are rejected.
 
 ### MLX model and tool boundary
 

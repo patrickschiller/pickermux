@@ -6,7 +6,7 @@ an external prerequisite. Earlier CLI archive releases remain available at
 their immutable version-pinned URLs. PickerMux is not published to npm.
 
 The maintainer tested the 0.30.0 candidate and authorized PR merge, tagging,
-and publication on 6 October 2026. The commands below use the 0.50.3 candidate;
+and publication on 6 October 2026. The commands below use the 0.51.0 candidate;
 every production signing and verification gate still applies.
 
 ## Preflight
@@ -46,7 +46,7 @@ https://github.com/patrickschiller/pickermux/releases/latest/download/PickerMux-
 The release tag still makes a download immutable:
 
 ```text
-https://github.com/patrickschiller/pickermux/releases/download/v0.50.3/PickerMux-macos-universal.dmg
+https://github.com/patrickschiller/pickermux/releases/download/v0.51.0/PickerMux-macos-universal.dmg
 ```
 
 The build retains its versioned DMG, app archive, backend manifest, companion
@@ -69,9 +69,9 @@ key available to `codesign`; the profile must already be usable by `notarytool`.
 Use fresh output directories, since the tools refuse to replace existing ones:
 
 ```bash
-node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.50.3
-node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.50.3 --output /tmp/pickermux-public-0.50.3 --tag v0.50.3
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.50.3 --tag v0.50.3
+node scripts/build-companion.mjs --release --output /tmp/pickermux-signed-0.51.0
+node scripts/prepare-dmg-release.mjs --source /tmp/pickermux-signed-0.51.0 --output /tmp/pickermux-public-0.51.0 --tag v0.51.0
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.0 --tag v0.51.0
 ```
 
 The release builder signs and notarizes the app and DMG separately, staples
@@ -121,8 +121,8 @@ maintainer's Mac when using the local production route.
 After the exact approved commit is on main and all gates are ready:
 
 ```bash
-git tag -a v0.50.3 -m "PickerMux v0.50.3"
-git push origin v0.50.3
+git tag -a v0.51.0 -m "PickerMux v0.51.0"
+git push origin v0.51.0
 ```
 
 Watch the workflow through publication. If a candidate is wrong, fix the
@@ -146,10 +146,10 @@ production signing requirements above remain mandatory.
    replace its assets.
 
 ```bash
-node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.50.3 --tag v0.50.3
-gh release create v0.50.3 /tmp/pickermux-public-0.50.3/PickerMux-macos-universal.dmg \
-  --verify-tag --title "PickerMux v0.50.3" \
-  --notes-file /tmp/pickermux-public-0.50.3/release-notes.md
+node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.51.0 --tag v0.51.0
+gh release create v0.51.0 /tmp/pickermux-public-0.51.0/PickerMux-macos-universal.dmg \
+  --verify-tag --title "PickerMux v0.51.0" \
+  --notes-file /tmp/pickermux-public-0.51.0/release-notes.md
 ```
 
 Complete the independent public-download verification below before announcing
@@ -178,6 +178,24 @@ pinned backend upgrades through the existing setup transaction, preserving
 installed provider settings. Cancellation and failed activation must retain
 usable prior state; ordinary removal and deactivation continue using the
 validated installed backend.
+
+## 0.51.0 Ollama Direct tool acceptance
+
+Verify the DMG update from 0.50.3. In an authorized test installation, confirm
+that adding an Ollama preset leaves its eligible models available for text
+and awaits the explicit certification action. With Ollama 0.40.18 or newer
+and Codex fully quit, certify a local tool-capable model. Reopen Codex and
+use that model to read a synthetic test file in a test project. Verify the
+tool result makes it into the next model reply and Codex applies its usual
+permission rules.
+
+Offline checks cover request-local function declarations, streamed and
+non-streamed call validation, matching history, and receipt binding. Check
+the complete matrix at the default reasoning effort and the streamed call
+and result replay at every other offered effort. Verify the digest-qualified
+Ollama request and rejection of invalid tool choices, unexpected calls,
+stale receipts, and unsupported Ollama versions. Confirm that the text
+route still works on the earlier supported Ollama versions.
 
 ## 0.50.3 Ollama follow-up acceptance
 

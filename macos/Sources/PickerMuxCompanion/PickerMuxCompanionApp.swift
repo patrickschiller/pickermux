@@ -285,7 +285,7 @@ final class CompanionController: ObservableObject {
         } else if let review = result.localProviderPreview {
           let endpoint = "http://127.0.0.1:\(profile.port)\(profile.kind.endpoint)"
           let detail = profile.kind == .ollama
-            ? "\(profile.models?.count ?? 0) allowlisted text model(s). Ollama must be running."
+            ? "\(profile.models?.count ?? 0) allowlisted Ollama model(s). Keep Ollama running. After setup, use More actions → Certify models… to check eligible models for Direct tools."
             : "Loaded models will be discovered. Setup may send live certification prompts."
           let upgrade = backendUpgradeAvailable && localProviderSnapshot?.usesBundledBackend == true
             ? " This also updates the installed PickerMux backend." : ""

@@ -1,5 +1,6 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
 import { MLX_COMMANDS, runMlxCli } from "./mlx-cli.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
 
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -202,6 +203,8 @@ other providers require a model allowlist. The local ollama-chat provider uses
 Ollama's native /api/chat for allowlisted text models on IPv4 loopback.
 Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
 Ollama discovery reads the model's reported reasoning settings from /api/show.
+Ollama Direct tools require Ollama 0.40.18 or newer, a reviewed local model identity, and explicit certification.
+Use certify --model SLUG or the companion's Certify models action with Codex closed.
 To reload those settings, fully quit Codex, refresh the picker, and reopen Codex.
 In the macOS companion, Config → Local provider reviews and switches the
 LM Studio and Ollama presets while Codex is closed.
@@ -273,7 +276,8 @@ External models still require tool certification; search uses the native Codex b
 GPT-Live WebRTC bootstrap uses the native ChatGPT service; delegated tasks retain
 their selected model. Voice audio and startup context go to OpenAI. This requires
 account voice availability and a compatible Codex client; unknown schemas fail closed.
-Setup and install automatically certify tool-capable providers without a valid receipt.
+Setup and install automatically certify eligible providers without a valid receipt.
+Ollama certification runs only when explicitly requested.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
 Native Guardian reviews can consume authenticated compacted LM Studio context.
 Completed review streams retain known native metadata and timing events.
@@ -1221,6 +1225,7 @@ async function serve({
         initialCatalog: mixedCatalog,
         catalogPath,
         registryController: registry,
+        codexClientVersion,
         discoverImpl(args) {
           return discoverBridgeModels({ ...args, credentialResolver });
         },
@@ -1286,6 +1291,7 @@ async function serve({
       publicModelId,
       certificationRequest,
       requiresDirectReceipt,
+      requiredDirectFingerprint,
       requiresEfficientFidelityReceipt,
     }) {
       return assertModelCertificationRequestAllowed(
@@ -1294,6 +1300,7 @@ async function serve({
         {
           certificationRequest,
           requiresDirectReceipt,
+          requiredDirectFingerprint,
           requiresEfficientFidelityReceipt,
         },
       );
@@ -1510,6 +1517,24 @@ function assertCertificationModelsAbsent(catalog, externalModels, modelIds) {
   }
 }
 
+function assertOllamaTextOnlyRecovery(config, catalog, externalModels, modelIds) {
+  const candidates = selectCertificationModels(externalModels, modelIds, {
+    label: "Ollama certification recovery",
+  });
+  for (const candidate of candidates) {
+    const provider = config.providers.find((entry) => entry.id === candidate.providerId);
+    const configured = provider?.models?.find((entry) => entry.slug === candidate.id);
+    if (provider?.kind !== "ollama-chat" || candidate.providerKind !== provider.kind ||
+      candidate.providerBaseUrl !== provider.baseUrl || !configured || configured.id !== candidate.upstreamId ||
+      configured.contextWindow !== candidate.contextWindow || supportsOllamaTools(candidate.capabilities)) {
+      throw new Error(
+        `Pending Ollama model ${candidate.id} no longer matches a text-only configuration; retry certification`,
+      );
+    }
+  }
+  assertCertificationModelsDeactivated(catalog, modelIds);
+}
+
 function assertCertificationPendingGate(refreshResult, label) {
   if (
     refreshResult?.certificationPendingGateVersion !==
@@ -1550,6 +1575,7 @@ export async function runCertificationTransaction({
   credentialResolver,
   targetModelIds,
   recoveryModelIds = [],
+  ollamaTextOnlyRecoveryModelIds = [],
   exactModelSet = false,
   directOnly = false,
   sourceRoot = projectRoot,
@@ -1572,10 +1598,12 @@ export async function runCertificationTransaction({
   if (typeof directOnly !== "boolean") {
     throw new TypeError("directOnly must be a boolean");
   }
-  if (!Array.isArray(targetModelIds) || !Array.isArray(recoveryModelIds)) {
+  if (!Array.isArray(targetModelIds) || !Array.isArray(recoveryModelIds) ||
+    !Array.isArray(ollamaTextOnlyRecoveryModelIds)) {
     throw new TypeError("Certification and recovery model ids must be arrays");
   }
-  const allIds = [...targetModelIds, ...recoveryModelIds];
+  const recoveredPending = [...recoveryModelIds, ...ollamaTextOnlyRecoveryModelIds];
+  const allIds = [...targetModelIds, ...recoveredPending];
   if (
     allIds.some((modelId) => typeof modelId !== "string" || !modelId) ||
     new Set(allIds).size !== allIds.length
@@ -1585,8 +1613,8 @@ export async function runCertificationTransaction({
   if (allIds.length === 0) {
     throw new Error("Certification requires a model or pending recovery target");
   }
-  const recoveryAttempted = recoveryModelIds.length > 0;
-  let recoveryCleared = recoveryModelIds.length === 0;
+  const recoveryAttempted = recoveredPending.length > 0;
+  let recoveryCleared = !recoveryAttempted;
   let targetPendingAtStart = false;
   let deactivationAttempted = false;
   let deactivationStaged = false;
@@ -1599,6 +1627,9 @@ export async function runCertificationTransaction({
     targetPendingAtStart = targetModelIds.some((modelId) =>
       pendingAtStart.includes(modelId),
     );
+    if (ollamaTextOnlyRecoveryModelIds.some((modelId) => !pendingAtStart.includes(modelId))) {
+      throw new Error("Ollama text-only recovery requires a pending certification deactivation");
+    }
     const authorityRefresh = assertCertificationPendingGate(
       await refreshImpl({ config, paths, codexPath, sourceRoot }),
       "Certification authority refresh",
@@ -1609,23 +1640,24 @@ export async function runCertificationTransaction({
         label: "Certification authority refresh",
       });
     }
-    if (recoveryModelIds.length > 0) {
+    if (recoveryAttempted) {
       const authorityCatalog = await readCatalogImpl(paths.catalogPath);
       assertCertificationModelsAbsent(
         authorityCatalog,
         authorityRefresh.externalModels,
         recoveryModelIds,
       );
-      await clearDeactivationImpl(
-        paths.certificationPath,
-        recoveryModelIds,
-      );
+      if (ollamaTextOnlyRecoveryModelIds.length > 0) {
+        assertOllamaTextOnlyRecovery(config, authorityCatalog, authorityRefresh.externalModels, ollamaTextOnlyRecoveryModelIds);
+        await clearDeactivationImpl(paths.certificationPath, ollamaTextOnlyRecoveryModelIds, { discardReceipts: true });
+      }
+      if (recoveryModelIds.length > 0) await clearDeactivationImpl(paths.certificationPath, recoveryModelIds);
       recoveryCleared = true;
     }
     if (targetModelIds.length === 0) {
       return {
         certified: [],
-        recoveredPending: [...recoveryModelIds],
+        recoveredPending,
         refreshed: authorityRefresh,
         restartRequired: true,
       };
@@ -1834,7 +1866,7 @@ export async function runCertificationTransaction({
     );
     return {
       certified: completed,
-      recoveredPending: [...recoveryModelIds],
+      recoveredPending,
       refreshed,
       restartRequired: true,
     };
@@ -1926,18 +1958,22 @@ export async function certify({
   ]);
   const isTextOnly = (entry) => {
     const kind = providerKinds.get(entry.providerId);
-    return kind === "ollama-chat" ||
+    return (kind === "ollama-chat" && !supportsOllamaTools(entry.capabilities)) ||
       (kind === "mlx-chat-completions" && !supportsMlxTools(entry.capabilities));
   };
   const textOnly = discovery.models.filter(isTextOnly);
+  const ollamaTextOnlyRecoveryModelIds = onlyUncertified ? [] : textOnly.filter((entry) =>
+    (all || entry.id === model) && pendingModelIds.includes(entry.id) &&
+    providerKinds.get(entry.providerId) === "ollama-chat").map((entry) => entry.id);
   const selectedTextOnly = all ? undefined : textOnly.find((entry) => entry.id === model);
-  if (selectedTextOnly) {
+  if (selectedTextOnly && !ollamaTextOnlyRecoveryModelIds.includes(selectedTextOnly.id)) {
     throw new Error(providerKinds.get(selectedTextOnly.providerId) === "ollama-chat"
-      ? "Ollama models support text-only requests and cannot be certified for tools"
+      ? "The local Ollama model has no reviewed tool protocol identity"
       : "The local MLX model has no reviewed tool protocol; upgrade its server before certification");
   }
-  const supported = discovery.models.filter((entry) => !isTextOnly(entry));
-  const supportedIds = new Set(discovery.models.map((entry) => entry.id));
+  const supported = discovery.models.filter((entry) => !isTextOnly(entry) &&
+    !(onlyUncertified && providerKinds.get(entry.providerId) === "ollama-chat"));
+  const discoveredIds = new Set(discovery.models.map((entry) => entry.id));
   let candidates = all
     ? supported
     : supported.filter((entry) => entry.id === model);
@@ -1959,11 +1995,11 @@ export async function certify({
     candidates = required;
   }
   const recoveryModelIds = all
-    ? pendingModelIds.filter((modelId) => !supportedIds.has(modelId))
-    : pendingModelIds.includes(model) && candidates.length === 0
+    ? pendingModelIds.filter((modelId) => !discoveredIds.has(modelId))
+    : pendingModelIds.includes(model) && !discoveredIds.has(model)
       ? [model]
       : [];
-  if (candidates.length === 0 && recoveryModelIds.length === 0) {
+  if (candidates.length === 0 && recoveryModelIds.length === 0 && ollamaTextOnlyRecoveryModelIds.length === 0) {
     if (onlyUncertified) {
       return { certified: [], recoveredPending: [], reused, textOnly: textOnly.length, restartRequired: true };
     }
@@ -1982,6 +2018,7 @@ export async function certify({
     credentialResolver,
     targetModelIds: candidates.map((candidate) => candidate.id),
     recoveryModelIds,
+    ...(ollamaTextOnlyRecoveryModelIds.length > 0 ? { ollamaTextOnlyRecoveryModelIds } : {}),
     exactModelSet: all && !onlyUncertified && textOnly.length === 0,
     directOnly,
     sourceRoot,

@@ -165,8 +165,7 @@ one you applied. Use a custom configuration for multiple external providers.
 
 PickerMux 0.50.2 exposes the reasoning settings reported by each supported
 Ollama model in the Codex picker. For an on/off model, **High** means
-**Thinking on (Ollama)**. For GitHub or shell tasks, use a native Codex
-model or a tool-certified route with the required tools.
+**Thinking on (Ollama)**.
 [Ollama reasoning settings](docs/CONFIGURATION.md#ollama-reasoning-settings),
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 
@@ -174,6 +173,13 @@ PickerMux 0.50.3 lets Ollama text chats continue when Codex adds context
 from an open or selected Page. Type or paste into the chat any Page text
 you want Ollama to use.
 [Ollama follow-up troubleshooting](docs/TROUBLESHOOTING.md#ollama-follow-up-turns-fail).
+
+PickerMux 0.51.0 supports Direct tools on eligible models from Ollama 0.40.18
+or newer. Keep Ollama running and fully quit Codex. Choose **More actions →
+Certify models…** in PickerMux, or certify the exact model by CLI. After a
+pass, reopen Codex and select the certified model. Codex handles tool
+execution and approvals.
+[Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification).
 
 ## Optional providers and voice
 

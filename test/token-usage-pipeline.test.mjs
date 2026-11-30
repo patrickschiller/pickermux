@@ -8,6 +8,7 @@ import { gzipSync } from "node:zlib";
 
 import { listenBridgeServer } from "../src/bridge-server.mjs";
 import { CERTIFICATION_HEADER } from "../src/certification-transport.mjs";
+import { OLLAMA_TOOL_PROTOCOL } from "../src/ollama-capabilities.mjs";
 import { createResponsesProxy } from "../src/responses-proxy.mjs";
 import { createUsageStore } from "../src/usage-store.mjs";
 
@@ -71,18 +72,26 @@ function send({ port, path, body, headers = {}, onData }) {
 }
 
 async function harness(t, {
-  limits, gate = async () => {}, onTokenUsage, tokenUsageStore, ollamaOverrides,
+  limits, gate = async () => {}, onTokenUsage, tokenUsageStore, ollamaOverrides, ollamaVersion,
 } = {}) {
   const fixtures = [];
   const upstreamRequests = [];
   const credentialRequests = [];
+  let ollamaVersionChecks = 0;
   const upstream = http.createServer((request, response) => {
+    if (request.method === "GET" && request.url === "/api/version") {
+      ollamaVersionChecks += 1;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ version: ollamaVersion }));
+      return;
+    }
     const chunks = [];
     request.on("data", (chunk) => chunks.push(chunk));
     request.once("end", () => {
-      upstreamRequests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks)), headers: request.headers });
+      const upstreamRequest = { path: request.url, body: JSON.parse(Buffer.concat(chunks)), headers: request.headers };
+      upstreamRequests.push(upstreamRequest);
       const fixture = fixtures.shift();
-      if (typeof fixture === "function") return fixture(response);
+      if (typeof fixture === "function") return fixture(response, upstreamRequest);
       response.writeHead(fixture?.status ?? 200, fixture?.headers ?? { "content-type": "application/json" });
       response.end(fixture?.body ?? JSON.stringify(modelResponse()));
     });
@@ -133,6 +142,7 @@ async function harness(t, {
   const port = server.address().port;
   return {
     fixtures, upstreamRequests, credentialRequests,
+    get ollamaVersionChecks() { return ollamaVersionChecks; },
     close: () => close(server),
     send: (body = {}, options = {}) => send({ port, path: `${base}/v1/responses`, body: { model: "lmstudio/example-model", input: "Hello", ...body }, ...options }),
     health: async () => JSON.parse((await send({ port, path: `${base}/health` })).body).tokenUsage,
@@ -144,6 +154,17 @@ async function harness(t, {
 
 const OLLAMA_SLUG = "ollama/gemma3:4b";
 const OLLAMA_SAMPLE = { inputTokens: 15, outputTokens: 8, totalTokens: 23 };
+const OLLAMA_TOOL_DIGEST = "sha256:" + "a".repeat(64);
+const OLLAMA_PINNED_MODEL = OLLAMA_TOOL_DIGEST + ":local";
+const OLLAMA_DIRECT_FINGERPRINT = "sha256:" + "b".repeat(64);
+const OLLAMA_CERTIFIED_ROUTE = {
+  toolsEnabled: true,
+  ollamaCertificationFingerprint: OLLAMA_DIRECT_FINGERPRINT,
+  ollamaWireModel: OLLAMA_PINNED_MODEL,
+  ollamaCapabilities: {
+    ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ollamaVersion: "0.40.18", ollamaModelDigest: OLLAMA_TOOL_DIGEST,
+  },
+};
 
 function ollamaReply(content, completion = {}) {
   return {
@@ -316,6 +337,77 @@ test("Ollama only ignores exact standalone Page records and still rejects tool r
   assert.deepEqual((await proxy.health()).providers, []);
 });
 
+test("certified Ollama advertises a namespaced local function and replays its exact result", async (t) => {
+  const admitted = [];
+  const proxy = await harness(t, {
+    gate: async (admission) => admitted.push(admission), ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18",
+  });
+  proxy.fixtures.push((response, request) => {
+    const [tool] = request.body.tools;
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    response.end(ndjson(ollamaReply("", {
+      model: OLLAMA_PINNED_MODEL,
+      message: { role: "assistant", content: "", tool_calls: [{
+        id: "native-call-canary", function: { index: 0, name: tool.function.name, arguments: { filename: "package.json" } },
+      }] },
+    }), ollamaTerminal("", { model: OLLAMA_PINNED_MODEL })));
+  }, { body: JSON.stringify(ollamaTerminal("Version 0.51.0", { model: OLLAMA_PINNED_MODEL })) });
+  const user = { type: "message", role: "user", content: "Read the package version" };
+  const tools = [{ type: "namespace", name: "workspace", tools: [{
+    type: "function", name: "read_version", description: "Read a version file",
+    parameters: { type: "object", properties: { filename: { type: "string" } }, required: ["filename"] },
+  }] }];
+  const first = await proxy.send({
+    model: OLLAMA_SLUG, input: [user], stream: true, tools, tool_choice: "auto", parallel_tool_calls: false,
+  }, { headers: { authorization: "Bearer native-secret-canary", cookie: "native-cookie-canary" } });
+  assert.equal(first.status, 200);
+  const events = first.body.toString().split("\n").filter((line) => line.startsWith("data: "))
+    .map((line) => JSON.parse(line.slice(6)));
+  const call = events.find((event) => event.type === "response.output_item.done" && event.item.type === "function_call").item;
+  assert.equal(call.name, "read_version");
+  assert.equal(call.namespace, "workspace");
+  assert.deepEqual(JSON.parse(call.arguments), { filename: "package.json" });
+  assert.equal(events.at(-1).type, "response.completed");
+  assert.doesNotMatch(first.body.toString(), /native-call-canary|sha256:/u);
+
+  const second = await proxy.send({
+    model: OLLAMA_SLUG, input: [user, call, {
+      type: "function_call_output", call_id: call.call_id, output: "0.51.0",
+    }], tools, tool_choice: "none", parallel_tool_calls: false,
+  });
+  assert.equal(second.status, 200);
+  assert.equal(JSON.parse(second.body).output[0].content[0].text, "Version 0.51.0");
+  assert.deepEqual(admitted.map((entry) => entry.requiredDirectFingerprint),
+    [OLLAMA_DIRECT_FINGERPRINT, OLLAMA_DIRECT_FINGERPRINT]);
+  assert.equal(proxy.ollamaVersionChecks, 2);
+  const [generation, replay] = proxy.upstreamRequests;
+  assert.equal(generation.body.model, OLLAMA_PINNED_MODEL);
+  assert.equal(replay.body.model, OLLAMA_PINNED_MODEL);
+  assert.equal(replay.body.tools, undefined);
+  assert.equal(replay.body.messages.at(-1).content, "0.51.0");
+  assert.equal(replay.body.messages.at(-1).tool_call_id, replay.body.messages.at(-2).tool_calls[0].id);
+  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /native-secret-canary|native-cookie-canary|native-call-canary/u);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.equal((await proxy.health()).providers[0].requests, 2);
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+});
+
+test("Ollama rejects outdated identities and unsupported tool inventories before generation", async (t) => {
+  const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.19" });
+  for (const body of [
+    { tools: { type: "function" } }, { tools: [{ type: "tool_search" }] },
+    { input: [{ type: "additional_tools", tools: [] }] },
+  ]) assert.equal((await proxy.send({ model: OLLAMA_SLUG, ...body })).status, 400);
+  assert.equal(proxy.ollamaVersionChecks, 0);
+
+  const changed = await proxy.send({ model: OLLAMA_SLUG });
+  assert.equal(changed.status, 503);
+  assert.equal(JSON.parse(changed.body).error.code, "OLLAMA_TOOL_IDENTITY_CHANGED");
+  assert.equal(proxy.ollamaVersionChecks, 1);
+  assert.deepEqual(proxy.upstreamRequests, []);
+  assert.deepEqual(proxy.credentialRequests, []);
+});
+
 test("Ollama preserves reported counts for an output limit, and invalid or absent timing clears speed", async (t) => {
   const proxy = await harness(t);
   proxy.fixtures.push({ body: JSON.stringify(ollamaTerminal("A partial answer", { done_reason: "length" })) });
@@ -475,7 +567,7 @@ test("Ollama HTTP 200 errors and unrequested tool calls produce actionable redac
   const failure = JSON.parse(finalLine.slice(6));
   assert.equal(failure.type, "response.failed");
   assert.equal(failure.response.error.code, "OLLAMA_TOOL_OUTPUT_UNSUPPORTED");
-  assert.match(failure.response.error.message, /tool-certified provider/u);
+  assert.match(failure.response.error.message, /model's tool certification/u);
   assert.doesNotMatch(stream.body.toString(), /canary|response\.completed|function_call/u);
   assert.equal((await proxy.health()).providers[0].unavailableRequests, 2);
   assert.deepEqual((await proxy.performance()).providers, [{ providerId: "ollama", status: "unavailable" }]);

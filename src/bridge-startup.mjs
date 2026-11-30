@@ -1,9 +1,10 @@
 import { validateBridgeConfig } from "./bridge-config.mjs";
 import { discoverBridgeModels } from "./bridge-discovery.mjs";
 import { resolveModelCapabilitySlugs } from "./certification-runner.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
 import { buildProviderRegistry } from "./provider-registry.mjs";
 
-/** Bind MLX startup routes to live identity before accepting probe or tool traffic. */
+/** Bind local startup routes to live identity before accepting probe or tool traffic. */
 export async function buildBridgeStartupRegistry({
   config,
   mixedCatalog,
@@ -15,23 +16,25 @@ export async function buildBridgeStartupRegistry({
   resolveCapabilitiesImpl = resolveModelCapabilitySlugs,
 } = {}) {
   const normalized = validateBridgeConfig(config);
-  const providers = normalized.providers.filter((provider) =>
+  const mlxProviders = normalized.providers.filter((provider) =>
     provider.kind === "mlx-chat-completions",
   );
-  if (providers.length === 0) {
+  const ollamaProviders = normalized.providers.filter((provider) => provider.kind === "ollama-chat");
+  if (mlxProviders.length === 0 && ollamaProviders.length === 0) {
     return buildProviderRegistry({ config: normalized, mixedCatalog });
   }
 
-  const mlxConfig = { ...normalized, providers };
-  const discovery = await discoverImpl({ config: mlxConfig, credentialResolver });
-  const expected = new Map(providers.flatMap((provider) =>
+  const mlxDiscovery = mlxProviders.length > 0
+    ? await discoverImpl({ config: { ...normalized, providers: mlxProviders }, credentialResolver })
+    : { models: [] };
+  const expected = new Map(mlxProviders.flatMap((provider) =>
     provider.models.map((model) => [model.slug, { provider, model }]),
   ));
-  if (!Array.isArray(discovery?.models) || discovery.models.length !== expected.size) {
+  if (!Array.isArray(mlxDiscovery?.models) || mlxDiscovery.models.length !== expected.size) {
     throw new Error("The local MLX startup discovery is incomplete");
   }
   const seen = new Set();
-  for (const live of discovery.models) {
+  for (const live of mlxDiscovery.models) {
     const entry = expected.get(live?.id);
     if (!entry || seen.has(live.id) || live.providerId !== entry.provider.id ||
         live.upstreamId !== entry.model.id || live.contextWindow !== entry.model.contextWindow ||
@@ -41,12 +44,39 @@ export async function buildBridgeStartupRegistry({
     }
     seen.add(live.id);
   }
-  const grants = await resolveCapabilitiesImpl({
-    storePath: certificationPath,
-    config: mlxConfig,
-    models: discovery.models,
-    codexClientVersion,
-  });
+  const ollamaModels = (await Promise.all(ollamaProviders.map(async (provider) => {
+    // Ollama may be started after PickerMux. Its published text route is
+    // recoverable offline, and a later refresh can restore certification.
+    try {
+      const discovery = await discoverImpl({ config: { ...normalized, providers: [provider] }, credentialResolver });
+      const configured = new Map(provider.models.map((model) => [model.slug, model]));
+      return discovery.models.filter((live) => {
+        const model = configured.get(live?.id);
+        return model && live.providerId === provider.id && live.upstreamId === model.id &&
+          live.contextWindow === model.contextWindow && supportsOllamaTools(live.capabilities);
+      });
+    } catch {
+      return [];
+    }
+  }))).flat();
+  const localSlugs = new Set([...expected.keys(), ...ollamaProviders.flatMap((provider) =>
+    provider.models.map((model) => model.slug))]);
+  let discoveredModels = [...mlxDiscovery.models, ...ollamaModels];
+  let grants = { certifiedModelSlugs: [], efficientFidelityModelSlugs: [] };
+  if (discoveredModels.length > 0) {
+    try {
+      grants = await resolveCapabilitiesImpl({
+        storePath: certificationPath,
+        config: { ...normalized, providers: [...mlxProviders, ...ollamaProviders] },
+        models: discoveredModels,
+        codexClientVersion,
+      });
+    } catch (error) {
+      if (mlxProviders.length > 0) throw error;
+      // Preserve native startup when Ollama certification state is unreadable.
+      discoveredModels = [];
+    }
+  }
   const direct = new Set(grants.certifiedModelSlugs);
   const efficient = new Set(grants.efficientFidelityModelSlugs);
   // Catalog flags cannot preserve authority after the live runtime or receipt
@@ -54,7 +84,7 @@ export async function buildBridgeStartupRegistry({
   const catalog = {
     ...mixedCatalog,
     models: mixedCatalog.models.map((model) => {
-      if (!expected.has(model.slug)) return model;
+      if (!localSlugs.has(model.slug)) return model;
       if (!direct.has(model.slug)) {
         return { ...model, tool_mode: null, shell_type: "disabled", supports_search_tool: false };
       }
@@ -64,6 +94,8 @@ export async function buildBridgeStartupRegistry({
   return buildProviderRegistry({
     config: normalized,
     mixedCatalog: catalog,
-    discoveredModels: discovery.models,
+    discoveredModels,
+    certifiedModelSlugs: grants.certifiedModelSlugs,
+    codexClientVersion,
   });
 }

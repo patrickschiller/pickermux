@@ -5,6 +5,8 @@ import { validateBridgeConfig } from "../src/bridge-config.mjs";
 import { discoverBridgeModels } from "../src/bridge-discovery.mjs";
 import { buildBridgeStartupRegistry } from "../src/bridge-startup.mjs";
 import { buildMixedCodexCatalog } from "../src/catalog.mjs";
+import { OLLAMA_TOOL_PROTOCOL } from "../src/ollama-capabilities.mjs";
+import { verifyOllamaToolServer } from "../src/ollama-discovery.mjs";
 
 const upstreamId = "publisher/gemma3:4b";
 const model = {
@@ -38,6 +40,7 @@ function fetchFixture({
   version = { version: "0.18.1" },
   tags = { models: [inventory] },
   show = details,
+  pinnedShow = show,
 } = {}) {
   const updates = [];
   return {
@@ -55,7 +58,10 @@ function fetchFixture({
       switch (source.pathname) {
         case "/api/version": return Response.json(version);
         case "/api/tags": return Response.json(tags);
-        case "/api/show": return show instanceof Response ? show : Response.json(show);
+        case "/api/show": {
+          const reply = JSON.parse(options.body).model === upstreamId + ":local" ? show : pinnedShow;
+          return reply instanceof Response ? reply : Response.json(reply);
+        }
         default: assert.fail("Unexpected Ollama discovery endpoint");
       }
     },
@@ -198,10 +204,94 @@ function thinkingCatalog(discovered) {
 
 async function offlineThinkingRegistry(mixedCatalog, config = configFor()) {
   return buildBridgeStartupRegistry({ config, mixedCatalog }, {
-    discoverImpl: () => assert.fail("startup must not contact Ollama"),
+    discoverImpl: () => { throw new Error("Ollama is offline"); },
     resolveCapabilitiesImpl: () => assert.fail("startup must not consult Ollama tool receipts"),
   });
 }
+
+test("Ollama tools require a reviewed server and show success for the exact immutable local digest", async () => {
+  const digest = "a".repeat(64);
+  const version = { version: "0.40.18" };
+  const tags = { models: [{ ...inventory, digest }] };
+  const pinnedDetails = { ...details, thinking: { values: [false, "medium"], default: "medium" } };
+  const { fetchImpl, updates } = fetchFixture({ version, tags, pinnedShow: pinnedDetails });
+  const result = await discoverBridgeModels({ config: configFor(), fetchImpl, credentialResolver: noCredential });
+  assert.deepEqual(updates, [
+    ["/api/version", "GET", undefined],
+    ["/api/tags", "GET", undefined],
+    ["/api/show", "POST", { model: upstreamId + ":local" }],
+    ["/api/show", "POST", { model: `sha256:${digest}:local` }],
+  ]);
+  assert.deepEqual(result.models[0].capabilities, {
+    ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ollamaModelDigest: `sha256:${digest}`, ollamaVersion: version.version,
+  });
+  assert.equal(result.models[0].reasoningEffort, "medium");
+
+  const degraded = [
+    { version: { version: "0.40.17" } },
+    { tags: { models: [{ ...inventory, digest: "digest-canary-invalid" }] } },
+    { pinnedShow: Response.json({ error: "private-canary" }, { status: 404 }) },
+    { pinnedShow: { ...pinnedDetails, capabilities: ["completion"] } },
+    { pinnedShow: { ...pinnedDetails, remote_host: "https://example.invalid" } },
+  ];
+  for (const overrides of degraded) {
+    const fixture = fetchFixture({ version, tags, ...overrides });
+    const { models } = await discoverBridgeModels({ config: configFor(), ...fixture, credentialResolver: noCredential });
+    assert.deepEqual(models[0].capabilities, {});
+  }
+});
+
+test("Ollama Direct startup requires a current live identity and matching grant, with Tool Search disabled", async () => {
+  const config = configFor();
+  const digest = "b".repeat(64);
+  const fixture = fetchFixture({ version: { version: "0.40.18" }, tags: { models: [{ ...inventory, digest }] } });
+  const discovery = await discoverBridgeModels({ config, ...fixture, credentialResolver: noCredential });
+  const catalog = thinkingCatalog(discovery.models[0]);
+  assert.equal(catalog.models[1].tool_mode, "direct");
+  assert.equal(catalog.models[1].shell_type, "unified_exec");
+  assert.equal(catalog.models[1].supports_search_tool, false);
+
+  for (const certified of [false, true]) {
+    const registry = await buildBridgeStartupRegistry({ config, mixedCatalog: catalog, codexClientVersion: "0.171.0" }, {
+      discoverImpl: async () => discovery,
+      resolveCapabilitiesImpl: async ({ models }) => {
+        assert.deepEqual(models, discovery.models);
+        return { certifiedModelSlugs: certified ? [model.slug] : [], efficientFidelityModelSlugs: [model.slug] };
+      },
+    });
+    const route = registry.resolve(model.slug);
+    assert.equal(route.toolsEnabled, certified);
+    assert.equal(route.clientToolSearchEnabled, false);
+    assert.equal(route.ollamaWireModel, `sha256:${digest}:local`);
+    assert.equal(typeof route.ollamaCertificationFingerprint, certified ? "string" : "undefined");
+  }
+
+  const offline = (await offlineThinkingRegistry(catalog)).resolve(model.slug);
+  assert.equal(offline.toolsEnabled, false);
+  assert.equal(offline.ollamaWireModel, undefined);
+
+  const unavailableStore = await buildBridgeStartupRegistry({ config, mixedCatalog: catalog, codexClientVersion: "0.171.0" }, {
+    discoverImpl: async () => discovery,
+    resolveCapabilitiesImpl: async () => { throw new Error("Certification state unavailable"); },
+  });
+  assert.equal(unavailableStore.resolve(model.slug).ollamaWireModel, undefined);
+  assert.equal(unavailableStore.resolve(model.slug).toolsEnabled, false);
+  assert.equal(unavailableStore.resolve("gpt-5.4-mini").kind, "native-openai");
+});
+
+test("Ollama tool traffic verifies the same runtime version before inference", async () => {
+  for (const runtimeVersion of ["0.40.18", "0.40.19", null]) {
+    const fetchImpl = async (url, request) => {
+      assert.equal(url, provider.baseUrl + "/api/version");
+      assert.equal(request.redirect, "error");
+      assert.equal(request.method, "GET");
+      return Response.json({ version: runtimeVersion });
+    };
+    assert.equal(await verifyOllamaToolServer({
+      baseUrl: provider.baseUrl, capabilities: { ollamaVersion: "0.40.18" }, fetchImpl,
+    }), runtimeVersion === "0.40.18");
+  }
+});
 
 test("publishes exact Ollama named controls and restores them offline on startup", async () => {
   const discovered = await discoverThinking({

@@ -418,8 +418,8 @@ test("Ollama can be closed at bridge startup without blocking native routes", as
   const registry = await buildBridgeStartupRegistry({
     config, mixedCatalog,
   }, {
-    discoverImpl: () => assert.fail("Ollama must not be required for startup"),
-    resolveCapabilitiesImpl: () => assert.fail("Ollama startup cannot consult receipts"),
+    discoverImpl: () => { throw new Error("Ollama is offline"); },
+    resolveCapabilitiesImpl: () => assert.fail("Unavailable Ollama identity cannot consult receipts"),
   });
   assert.equal(registry.resolve("gpt-5.6-sol").kind, "native-openai");
   assert.equal(registry.resolve("ollama/gemma3:4b").upstreamModel, "gemma3:4b");

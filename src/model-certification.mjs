@@ -1,4 +1,5 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
+import { supportsOllamaTools } from "./ollama-capabilities.mjs";
 
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -177,6 +178,8 @@ export function computeCertificationFingerprint(input) {
   // result-derived full-replay probe. Other provider contracts are unchanged.
   if (subject.providerKind === "lmstudio-responses") {
     hash.update("lmstudio-certification-probes-v2\0");
+  } else if (subject.providerKind === "ollama-chat") {
+    hash.update("ollama-chat-certification-probes-v1\0");
   }
   hash.update(JSON.stringify(subject));
   return `sha256:${hash.digest("hex")}`;
@@ -392,11 +395,14 @@ function evaluateStoredModelCertification(store, input) {
   const normalizedStore = validateCertificationStore(store);
   const subject = createCertificationSubject(input);
   const expectedFingerprint = computeCertificationFingerprint(subject);
-  const receipt = subject.providerKind !== "ollama-chat" &&
-      (subject.providerKind !== "mlx-chat-completions" || supportsMlxTools(subject.capabilities)) &&
-      Object.hasOwn(normalizedStore.receipts, subject.publicModelId)
+  const storedReceipt = Object.hasOwn(normalizedStore.receipts, subject.publicModelId)
     ? normalizedStore.receipts[subject.publicModelId]
     : undefined;
+  const reviewedOllama = subject.providerKind !== "ollama-chat" ||
+    (supportsOllamaTools(subject.capabilities) &&
+      storedReceipt?.gates[EFFICIENT_FIDELITY_CERTIFICATION_GATE] !== true);
+  const reviewedMlx = subject.providerKind !== "mlx-chat-completions" || supportsMlxTools(subject.capabilities);
+  const receipt = reviewedOllama && reviewedMlx ? storedReceipt : undefined;
   const result = !receipt
     ? {
       status: "missing",
@@ -520,10 +526,19 @@ export async function commitModelCertificationDeactivation(
 export async function clearModelCertificationDeactivation(
   storePath,
   publicModelIds,
+  { discardReceipts = false } = {},
 ) {
+  if (typeof discardReceipts !== "boolean") throw new TypeError("discardReceipts must be a boolean");
   const normalizedIds = normalizePublicModelIds(publicModelIds);
   const store = await readCertificationStore(storePath);
   const removed = new Set(normalizedIds);
+  if (discardReceipts) {
+    if (normalizedIds.some((modelId) => !store.pendingDeactivations?.includes(modelId))) {
+      throw new Error("Certification deactivation was not staged for every requested model");
+    }
+    // A published text-only recovery must not resurrect a previous tool grant.
+    for (const modelId of normalizedIds) delete store.receipts[modelId];
+  }
   const remaining = (store.pendingDeactivations ?? []).filter(
     (publicModelId) => !removed.has(publicModelId),
   );
@@ -566,6 +581,7 @@ export async function assertModelCertificationRequestAllowed(
     certificationRequest = false,
     requiresDirectReceipt = false,
     requiresEfficientFidelityReceipt = false,
+    requiredDirectFingerprint,
   } = {},
 ) {
   for (const [name, value] of Object.entries({
@@ -581,6 +597,11 @@ export async function assertModelCertificationRequestAllowed(
     throw new TypeError(
       "requiresEfficientFidelityReceipt requires requiresDirectReceipt",
     );
+  }
+  if (requiredDirectFingerprint !== undefined &&
+    (!requiresDirectReceipt || certificationRequest || typeof requiredDirectFingerprint !== "string" ||
+      requiredDirectFingerprint.length !== 71 || !FINGERPRINT_PATTERN.test(requiredDirectFingerprint))) {
+    throw new TypeError("requiredDirectFingerprint requires an ordinary Direct receipt check and an exact fingerprint");
   }
   const normalizedId = requireSingleLine(
     publicModelId,
@@ -598,7 +619,8 @@ export async function assertModelCertificationRequestAllowed(
     const receipt = Object.hasOwn(store.receipts, normalizedId)
       ? store.receipts[normalizedId]
       : undefined;
-    if (requiresDirectReceipt && !receipt) {
+    if (requiresDirectReceipt && (!receipt ||
+      (requiredDirectFingerprint !== undefined && receipt.fingerprint !== requiredDirectFingerprint))) {
       throw new Error(
         "The selected model has no active direct certification receipt",
       );
@@ -626,8 +648,8 @@ export async function recordPassedCertification(
   { now = new Date() } = {},
 ) {
   const subject = createCertificationSubject(input);
-  if (subject.providerKind === "ollama-chat") {
-    throw new Error("Ollama models support text-only requests and cannot be certified for tools");
+  if (subject.providerKind === "ollama-chat" && !supportsOllamaTools(subject.capabilities)) {
+    throw new Error("The local Ollama model has no reviewed tool protocol identity");
   }
   if (subject.providerKind === "mlx-chat-completions" && !supportsMlxTools(subject.capabilities)) {
     throw new Error("The local MLX model has no reviewed tool protocol identity");

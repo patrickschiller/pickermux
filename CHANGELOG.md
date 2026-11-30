@@ -14,6 +14,19 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-11-30
+
+### Added
+
+- Certify eligible local models from Ollama 0.40.18 or newer for Direct
+  tools in Codex. Use **Certify models…** or certify an exact model slug
+  from the CLI. Ollama setup and provider switching leave certification to
+  this explicit step.
+- Bind Ollama tool requests to the tested model digest, server version,
+  endpoint, context, reasoning profile, and Codex version. Codex runs and
+  approves the requested tools. Ollama handles tool calls through native
+  `/api/chat`.
+
 ## [0.50.3] - 2026-11-30
 
 ### Fixed
@@ -1285,6 +1298,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.51.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.51.0
 [0.50.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.3
 [0.50.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.2
 [0.50.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.1
