@@ -78,8 +78,9 @@ The release builder signs and notarizes the app and DMG separately, staples
 accepted tickets, assesses both with Gatekeeper, and validates the mounted
 image read-only. If `hdiutil create` reports that the resource is busy, the
 builder retries with a fresh image path in its private work directory.
-Staging copies the final DMG bytes under the stable public
-filename and checks version, production signing status, format, manifest and
+The builder verifies the image's internal checksum without the system cache.
+Staging copies the final DMG bytes under the stable public filename and checks
+version, production signing status, format, manifest and
 checksum correspondence. Its output contains exactly the DMG,
 `release-notes.md`, and `SHA256SUMS`. The latter two files are internal and
 must not be uploaded as release assets.
@@ -114,7 +115,9 @@ The tag workflow in `.github/workflows/release.yml` performs these gates:
    generated notes file. An existing release is refused; assets are never
    replaced with `--clobber`.
 
-The separately dispatched signing job in `companion.yml` remains useful for
+The hosted development DMG check in `companion.yml` uses an Intel macOS 26
+runner and still verifies both architecture slices. The separately dispatched
+signing job in the same workflow remains useful for
 reviewing a signed candidate before tagging. It does not publish a Release.
 Do not enable automation with a missing runner or environment, or substitute
 an unsigned hosted build. Signing credentials can remain entirely on a

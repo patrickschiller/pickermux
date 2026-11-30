@@ -48,7 +48,9 @@ concurrency:
 jobs:
   companion:
     name: Test and build universal companion
-    runs-on: macos-latest
+    # Exercise packaging on Intel after repeatable image verification failures
+    # on the hosted Arm image. Source and tag checks also run on Arm.
+    runs-on: macos-26-intel
     timeout-minutes: 25
     steps:
       - name: Check out repository
@@ -70,7 +72,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/pickermux-companion"
           shasum -a 256 --check SHA256SUMS
-          /usr/bin/hdiutil verify ./*.dmg
+          /usr/bin/hdiutil verify -nocache ./*.dmg
           architecture_list="$(/usr/bin/lipo PickerMux.app/Contents/MacOS/PickerMuxCompanion -archs)"
           case "$architecture_list" in
             "x86_64 arm64"|"arm64 x86_64") ;;

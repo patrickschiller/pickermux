@@ -120,7 +120,7 @@ function fakeTools(calls = [], override = async () => {}) {
   };
 }
 
-async function diskImageToolFailure(operation, stderr, code = 1) {
+async function diskImageToolFailure(operation, stderr, code = 1, signal) {
   const spawnImpl = () => {
     const child = new EventEmitter();
     child.stdout = new PassThrough();
@@ -128,7 +128,7 @@ async function diskImageToolFailure(operation, stderr, code = 1) {
     queueMicrotask(() => {
       child.stdout.end("private-stdout");
       child.stderr.end(stderr);
-      child.emit("close", code);
+      child.emit("close", code, signal);
     });
     return child;
   };
@@ -199,7 +199,9 @@ test("companion build pins its complete backend, builds both architectures and p
   const create = calls.find(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "create");
   assert.equal(create.args[create.args.indexOf("-format") + 1], "UDZO");
   assert.equal(create.args[create.args.indexOf("-fs") + 1], "HFS+");
-  assert.ok(calls.some(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "verify"));
+  const verifies = calls.filter(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "verify");
+  assert.equal(verifies.length, 2);
+  assert.ok(verifies.every(({ args }) => args[1] === "-nocache"));
   const attach = calls.find(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "attach");
   assert.ok(attach.args.includes("-readonly") && attach.args.includes("-nobrowse") && attach.args.includes("-noautoopen"));
   assert.ok(calls.some(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "detach"));
@@ -588,17 +590,21 @@ test("disk-image build rejects writable format, unexpected mount and unaccepted 
 });
 
 test("hdiutil failures expose only the reviewed operation and exact recognized diagnostic", async () => {
-  for (const [operation, stderr, exit, expected, retry] of [
+  for (const [operation, stderr, exit, expected, retry, signal] of [
     ["create", "/private-stderr\nhdiutil: create failed - Resource busy\n", 1, "hdiutil create failed (Resource busy)", true],
     ["attach", "hdiutil: attach failed - Permission denied\n", 1, "hdiutil attach failed (Permission denied)", false],
     ["attach", "hdiutil: attach failed - Resource busy\n", 1, "hdiutil attach failed (Resource busy)", false],
     ["verify", "hdiutil: verify failed - /private-stderr\n", 1, "hdiutil verify failed", false],
+    ["verify", 'hdiutil: verify: checksum of "/private-test.dmg" is INVALID\n', 1, "hdiutil verify failed (invalid image checksum)", false],
+    ["verify", 'hdiutil: verify: "/private-test.dmg" has no checksum.\n', 1, "hdiutil verify failed (image checksum missing)", false],
+    ["verify", 'hdiutil: verify: unable to recognize "/private-test.dmg" as a disk image. (private details)\n', 1, "hdiutil verify failed (image not recognized)", false],
+    ["verify", "private-stderr\n", null, "hdiutil verify failed (SIGILL)", false, "SIGILL"],
     ["create", "hdiutil: create failed - Resource busy (/private-stderr)\n", 1, "hdiutil create failed", false],
     ["create", "hdiutil: create failed - Resource busy\nhdiutil: create failed - Permission denied\n", 1, "hdiutil create failed", false],
     ["create", "hdiutil: create failed - Resource busy\n", null, "hdiutil create failed", false],
     ["/private-operation", "/private-stderr\n", 1, "hdiutil failed", false],
   ]) {
-    await assert.rejects(diskImageToolFailure(operation, stderr, exit), (error) => {
+    await assert.rejects(diskImageToolFailure(operation, stderr, exit, signal), (error) => {
       assert.equal(error.message, `The macOS ${expected}`);
       assert.equal(error.code, retry ? "HDIUTIL_CREATE_RESOURCE_BUSY" : undefined);
       assert.equal(error.cause, undefined);
@@ -631,7 +637,7 @@ test("disk-image create retries Resource busy into clean private candidates and 
   assert.equal(new Set(attempts.map(path.dirname)).size, 3);
   const checked = calls.filter(({ tool, args }) => tool === "/usr/bin/hdiutil" && ["verify", "imageinfo", "attach"].includes(args[0]));
   assert.deepEqual(checked.map(({ args }) => args[0]), ["verify", "verify", "imageinfo", "attach"]);
-  assert.ok(checked.every(({ args }) => args[1] === attempts.at(-1)));
+  assert.ok(checked.every(({ args }) => args.includes(attempts.at(-1))));
   assert.ok(calls.some(({ tool, args }) => tool === "/usr/bin/hdiutil" && args[0] === "detach"));
   assert.equal(await readFile(path.join(result.outputDirectory, result.diskImageName), "utf8"), "fixture-read-only-disk-image");
   assert.ok((await readdir(root)).every((name) => !name.startsWith(".pickermux-companion-")));

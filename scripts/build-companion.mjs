@@ -16,7 +16,9 @@ const HDIUTIL_OPERATIONS = new Set(["create", "verify", "imageinfo", "attach", "
 const HDIUTIL_CAUSES = new Set([
   "Resource busy", "No space left on device", "Permission denied", "Operation not permitted",
   "No such file or directory", "File exists", "Read-only file system", "image not recognized",
+  "Device not configured", "no mountable file systems",
 ]);
+const HDIUTIL_SIGNALS = new Set(["SIGABRT", "SIGBUS", "SIGILL", "SIGKILL", "SIGSEGV"]);
 const HDIUTIL_CREATE_BUSY = "HDIUTIL_CREATE_RESOURCE_BUSY";
 const HDIUTIL_CREATE_BACKOFF_MS = [1_000, 2_000];
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -46,19 +48,25 @@ async function sourceFiles(directory) {
   return files;
 }
 
-function diskImageCommandError(operation, reason, code, diagnostic) {
+function diskImageCommandError(operation, reason, code, signal, diagnostic) {
   const knownOperation = HDIUTIL_OPERATIONS.has(operation);
   const command = knownOperation ? `hdiutil ${operation}` : "hdiutil";
   let cause;
   if (knownOperation && !reason && Number.isInteger(code)) {
     const prefix = `hdiutil: ${operation} failed - `;
-    const lines = diagnostic.toString("utf8").split(/\r?\n/u).filter((line) => line.startsWith(prefix));
+    const text = diagnostic.toString("utf8");
+    const lines = text.split(/\r?\n/u).filter((line) => line.startsWith(prefix));
     const candidate = lines.length === 1 ? lines[0].slice(prefix.length) : undefined;
     if (HDIUTIL_CAUSES.has(candidate)) cause = candidate;
+    if (operation === "verify" && !cause) {
+      if (/^hdiutil: verify: checksum of "[^\r\n]+" is INVALID\r?$/mu.test(text)) cause = "invalid image checksum";
+      else if (/^hdiutil: verify: "[^\r\n]+" has no checksum\.\r?$/mu.test(text)) cause = "image checksum missing";
+      else if (/^hdiutil: verify: unable to recognize "[^\r\n]+" as a disk image\./mu.test(text)) cause = "image not recognized";
+    }
   }
   // The tool may include host paths in stderr. Only the reviewed cause and
   // operation can leave this boundary, never a verbatim diagnostic line.
-  const detail = reason ?? cause;
+  const detail = reason ?? cause ?? (HDIUTIL_SIGNALS.has(signal) ? signal : undefined);
   const error = new Error(`The macOS ${command} failed${detail ? ` (${detail})` : ""}`);
   if (operation === "create" && cause === "Resource busy") error.code = HDIUTIL_CREATE_BUSY;
   return error;
@@ -88,12 +96,12 @@ export async function executeCommand(executable, arguments_, { cwd, environment,
     }
     const timer = setTimeout(() => stop("Compiler or signing tool timed out"), timeout);
     child.once("error", () => { reason = "Unable to start the required macOS build tool"; });
-    child.once("close", (code) => {
+    child.once("close", (code, signal) => {
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       if (reason || code !== 0) {
         if (executable === HDIUTIL) {
-          reject(diskImageCommandError(arguments_[0], reason, code, diagnostic));
+          reject(diskImageCommandError(arguments_[0], reason, code, signal, diagnostic));
           return;
         }
         let message = reason ?? `The macOS ${path.basename(executable)} build or signing check failed`;
@@ -263,7 +271,7 @@ async function detachDiskImage(diskImage, mountpoint, command, work) {
 
 export async function verifyCompanionDiskImage({ diskImage, bundle, work, command, release = false, developmentSigned = false }) {
   await regular(diskImage);
-  await command("/usr/bin/hdiutil", ["verify", diskImage]);
+  await command("/usr/bin/hdiutil", ["verify", "-nocache", diskImage]);
   if ((await command("/usr/bin/hdiutil", ["imageinfo", diskImage, "-format"])).trim() !== "UDZO") {
     throw new Error("Companion disk image must use the read-only UDZO format");
   }
@@ -415,7 +423,7 @@ export async function buildCompanion({
     const diskImage = await createCompanionDiskImage({ work, fileName: diskImageName, source: diskImageSource, command, delay });
     await regular(diskImage);
     await chmod(diskImage, 0o644);
-    await command("/usr/bin/hdiutil", ["verify", diskImage]);
+    await command("/usr/bin/hdiutil", ["verify", "-nocache", diskImage]);
     if (release) {
       await command("/usr/bin/codesign", ["--force", "--timestamp", "--sign", signing.identity, diskImage]);
       await command("/usr/bin/codesign", ["--verify", "--strict", diskImage]);
