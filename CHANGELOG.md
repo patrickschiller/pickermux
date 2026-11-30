@@ -1337,7 +1337,7 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.52.1...HEAD
 [0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1
