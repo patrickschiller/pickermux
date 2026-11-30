@@ -12,6 +12,7 @@ tokens per second, and optional thinking text.
 
 **[Download PickerMux for macOS](https://github.com/patrickschiller/pickermux/releases/latest/download/PickerMux-macos-universal.dmg)**
 — one signed and notarized DMG for Apple silicon and Intel.
+[Install with Homebrew](#with-homebrew).
 
 | Local provider | Default endpoint | What to start |
 | --- | --- | --- |
@@ -41,20 +42,41 @@ PickerMux 0.52.1 with example Ollama data.
 - macOS 13+ on Apple silicon or Intel.
 - Codex Desktop, opened once while signed in to load its native model picker.
 - Node.js 22.15.0+ in `/opt/homebrew/bin`, `/usr/local/bin`, or `/usr/bin`.
-  [Install Node.js](https://nodejs.org/en/download) separately.
+  The Homebrew cask installs Node.js as a dependency. For a DMG installation,
+  [install Node.js](https://nodejs.org/en/download) separately.
 - A [supported provider](docs/CONFIGURATION.md#supported-provider-kinds) with
   an available model. Ollama text chat requires Ollama 0.18.1 or newer.
 
 ## Install
 
-1. Open the DMG and drag **PickerMux.app** to **Applications**.
-2. Eject the image and open PickerMux from Applications.
-3. Start your local provider, make the models available, and fully quit Codex
+### With Homebrew
+
+On a [Mac supported by Homebrew](https://docs.brew.sh/Installation#macos-requirements),
+install from the PickerMux project tap:
+
+```bash
+brew tap patrickschiller/pickermux https://github.com/patrickschiller/pickermux.git
+brew install --cask patrickschiller/pickermux/pickermux
+```
+
+The cask installs the signed and notarized `PickerMux.app` into **Applications**.
+If you installed the identical app bundle from the release DMG, add
+`--adopt` to the install command. Open PickerMux from Applications and follow
+the setup below.
+
+### From the DMG
+
+Open the DMG, drag **PickerMux.app** to **Applications**, then eject the image
+and open PickerMux from Applications.
+
+### Set up PickerMux in Codex
+
+1. Start your local provider, make the models available, and fully quit Codex
    with **Command-Q**.
-4. Open the PickerMux menu, choose **Config… → Local provider**, and select
+2. Open the PickerMux menu, choose **Config… → Local provider**, and select
    **Ollama** or **LM Studio**. Check the **Loopback port**. For Ollama, enter
    each exact **Model tag** and its supported **Context tokens**.
-5. Choose **Review & use Ollama…** or **Review & use LM Studio…** and confirm.
+3. Choose **Review & use Ollama…** or **Review & use LM Studio…** and confirm.
    When setup finishes, reopen Codex and select a provider model in the picker.
 
 For the default LM Studio preset, you can also turn on **Use PickerMux in
@@ -141,7 +163,9 @@ Direct certifications remain valid.
 
 ## Update or recover an installation
 
-1. Quit PickerMux, replace the app in Applications from the new DMG, and reopen it.
+1. Quit PickerMux. Run `brew upgrade --cask patrickschiller/pickermux/pickermux`
+   for a Homebrew installation, or replace the app in Applications from the new
+   DMG. Reopen PickerMux.
 2. Fully quit Codex. Review the offered backend upgrade or choose **Config →
    Update installed backend…**. Confirm to update while retaining provider
    settings.
@@ -180,8 +204,9 @@ its native picker while retaining PickerMux for later use.
 For complete removal, quit Codex and choose **Config → Remove PickerMux
 completely…**. Review deletion of the CLI, managed data, verified backups, and
 registered provider credentials. Afterwards, quit PickerMux and move its app
-to the Trash. Codex sign-in, chats, projects, and unrelated settings are
-retained. An old chat that keeps reconnecting may need
+to the Trash or use `brew uninstall --cask patrickschiller/pickermux/pickermux`
+for a Homebrew installation. Codex sign-in, chats, projects, and unrelated
+settings are retained. An old chat that keeps reconnecting may need
 [native-provider recovery](docs/TROUBLESHOOTING.md#reconnecting-in-an-old-chat-after-deactivation-or-uninstall).
 
 ## Help and contribute
