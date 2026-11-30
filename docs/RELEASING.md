@@ -114,8 +114,6 @@ The tag workflow in `.github/workflows/release.yml` performs these gates:
    generated notes file. An existing release is refused; assets are never
    replaced with `--clobber`.
 
-The hosted development DMG check in `companion.yml` uses macOS 15. The
-source and tagged-release checks use `macos-latest`.
 The separately dispatched signing job in `companion.yml` remains useful for
 reviewing a signed candidate before tagging. It does not publish a Release.
 Do not enable automation with a missing runner or environment, or substitute
