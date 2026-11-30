@@ -96,6 +96,13 @@ The adapter validates the terminal Ollama frame before publishing usage.
 Its output timing comes from `eval_duration` and is associated with the same
 request as `prompt_eval_count` and `eval_count`.
 
+On follow-up turns, Codex Desktop can represent open and selected Page
+context as standalone `function_call_output` records. For Ollama, PickerMux
+removes only the reviewed Page record shapes with namespace `agent` and no
+call ID, before checking for tool history. Page bodies stay outside the Ollama
+request. Actual tool history, forced tool choices, and unrecognized output
+records still fail the tool boundary.
+
 ### MLX model and tool boundary
 
 `mlx-chat-completions` uses one explicitly allowlisted model on IPv4 loopback,

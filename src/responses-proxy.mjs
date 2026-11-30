@@ -46,6 +46,7 @@ import {
 import {
   createOllamaChatRequest,
   createOllamaChatSseTransformer,
+  omitOllamaCompanionPageContext,
   transformOllamaChatJson,
 } from "./ollama-chat.mjs";
 import {
@@ -2055,7 +2056,7 @@ export function createResponsesProxy({
             ["compaction", "compaction_summary", "context_compaction"].includes(item?.type) ||
             isCompactionEnvelope(item?.encrypted_content),
           );
-        let projectedBody = decoded;
+        let projectedBody = ollama ? omitOllamaCompanionPageContext(decoded) : decoded;
         let binding;
         if (localCompaction || hasCompactedInput) {
           if (!compactionCodec) throw compactionUnavailable();

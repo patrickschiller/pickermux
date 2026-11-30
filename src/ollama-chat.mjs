@@ -22,6 +22,11 @@ const MESSAGE_KEYS = [
   "type", "role", "content", "id", "status", "phase",
   "internal_chat_message_metadata_passthrough",
 ];
+const CODEX_PAGE_CONTEXT_KEYS = [
+  "type", "id", "namespace", "name", "output", "internal_chat_message_metadata_passthrough",
+];
+const CODEX_PAGE_ITEM_ID = /^fco_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+const CODEX_PAGE_PART = /^codex_apps_selected_page_part_([1-9]\d{0,15})_of_([1-9]\d{0,15})$/u;
 const TOKEN_KEYS = ["prompt_eval_count", "prompt_eval_cached_count", "eval_count"];
 const TIMING_KEYS = ["total_duration", "load_duration", "prompt_eval_duration", "eval_duration"];
 const RESPONSE_KEYS = ["model", "created_at", "message", "done", "done_reason", ...TOKEN_KEYS, ...TIMING_KEYS];
@@ -29,6 +34,28 @@ const RESPONSE_KEYS = ["model", "created_at", "message", "done", "done_reason", 
 function onlyKeys(value, allowed) {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function isCodexPageContext(item) {
+  if (!onlyKeys(item, CODEX_PAGE_CONTEXT_KEYS) || item.type !== "function_call_output" ||
+    item.namespace !== "agent" || typeof item.name !== "string" || typeof item.output !== "string" ||
+    (item.id !== undefined && (typeof item.id !== "string" || item.id.length !== 40 ||
+      !CODEX_PAGE_ITEM_ID.test(item.id)))) return false;
+  const metadata = item.internal_chat_message_metadata_passthrough;
+  if (metadata !== undefined && (metadata === null || typeof metadata !== "object" || Array.isArray(metadata))) {
+    return false;
+  }
+  if (item.name === "codex_apps_open_page") return true;
+  const part = CODEX_PAGE_PART.exec(item.name);
+  return part !== null && part[0] === item.name &&
+    Number.isSafeInteger(Number(part[2])) && Number(part[1]) <= Number(part[2]);
+}
+
+export function omitOllamaCompanionPageContext(body) {
+  if (!Array.isArray(body.input)) return body;
+  // Codex Desktop injects Page state as standalone output with no call_id.
+  // Omit the whole item before the tool-history guard, including its contents.
+  return { ...body, input: body.input.filter((item) => !isCodexPageContext(item)) };
 }
 
 function validName(value) {

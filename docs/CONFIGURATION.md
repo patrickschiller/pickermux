@@ -237,7 +237,7 @@ settings from the Ollama provider and its models.
 
 1. Open Codex while signed in and wait for its model picker to load. Fully
    quit Codex with **Command-Q**.
-2. From the PickerMux 0.50.2 checkout, run the
+2. From the PickerMux 0.50.3 checkout, run the
    following commands with the absolute path to your JSON file.
 
    ```bash

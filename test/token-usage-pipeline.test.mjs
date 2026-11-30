@@ -164,6 +164,13 @@ function ndjson(...values) {
   return values.map((value) => JSON.stringify(value) + "\n").join("");
 }
 
+function codexPageContext(overrides = {}) {
+  return {
+    type: "function_call_output", namespace: "agent", name: "codex_apps_open_page",
+    output: "private-page-canary", ...overrides,
+  };
+}
+
 test("native Ollama streaming replays only text and records the provider's decode duration", async (t) => {
   const proxy = await harness(t);
   proxy.fixtures.push({
@@ -218,6 +225,95 @@ test("native Ollama streaming replays only text and records the provider's decod
   assert.deepEqual((await proxy.performance()).providers, [{
     providerId: "ollama", status: "available", ...OLLAMA_SAMPLE, generationDurationMs: 200,
   }]);
+});
+
+test("Ollama follow-up turns omit standalone Codex Page context and retain token measurements", async (t) => {
+  const proxy = await harness(t);
+  const secondUsage = { inputTokens: 21, outputTokens: 9, totalTokens: 30 };
+  proxy.fixtures.push(
+    { body: JSON.stringify(ollamaTerminal("First answer")) },
+    { body: JSON.stringify(ollamaTerminal("Follow-up answer", {
+      prompt_eval_count: secondUsage.inputTokens, eval_count: secondUsage.outputTokens, eval_duration: 300_000_000,
+    })) },
+  );
+  const firstTurn = { type: "message", role: "user", content: [{ type: "input_text", text: "First question" }] };
+  const first = await proxy.send({ model: OLLAMA_SLUG, input: [firstTurn] });
+  assert.equal(first.status, 200);
+  const firstOutput = JSON.parse(first.body).output;
+  const pageId = "fco_01234567-89ab-4cde-8f01-23456789abcd";
+  const followUp = await proxy.send({
+    model: OLLAMA_SLUG, tool_choice: "auto",
+    input: [
+      firstTurn,
+      ...firstOutput,
+      codexPageContext({
+        id: pageId, internal_chat_message_metadata_passthrough: { turn_id: "private-turn-canary" },
+      }),
+      codexPageContext({ name: "codex_apps_selected_page_part_1_of_1", output: "private-selected-page-canary" }),
+      codexPageContext({ name: "codex_apps_selected_page_part_1_of_2" }),
+      codexPageContext({ name: "codex_apps_selected_page_part_2_of_2" }),
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Follow-up question" }] },
+    ],
+  });
+  assert.equal(followUp.status, 200);
+  const result = JSON.parse(followUp.body);
+  assert.equal(result.output[0].content[0].text, "Follow-up answer");
+  assert.equal(result.usage.input_tokens, secondUsage.inputTokens);
+  assert.equal(result.usage.output_tokens, secondUsage.outputTokens);
+  assert.equal(result.usage.total_tokens, secondUsage.totalTokens);
+  assert.equal(proxy.upstreamRequests.length, 2);
+  const request = proxy.upstreamRequests[1];
+  assert.equal(request.path, "/api/chat");
+  assert.deepEqual(request.body.messages, [
+    { role: "user", content: "First question" },
+    { role: "assistant", content: "First answer" },
+    { role: "user", content: "Follow-up question" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(request), /canary|codex_apps_|fco_|turn_id/u);
+  assert.doesNotMatch(followUp.body.toString(), /canary|codex_apps_|fco_|turn_id/u);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.deepEqual((await proxy.health()).providers, [{
+    providerId: "ollama", requests: 2, unavailableRequests: 0,
+    last: { status: "available", ...secondUsage }, totals: { inputTokens: 36, outputTokens: 17, totalTokens: 53 },
+  }]);
+  assert.deepEqual((await proxy.performance()).providers, [{
+    providerId: "ollama", status: "available", ...secondUsage, generationDurationMs: 300,
+  }]);
+});
+
+test("Ollama only ignores exact standalone Page records and still rejects tool replay and forced choices", async (t) => {
+  const proxy = await harness(t);
+  const page = codexPageContext();
+  const user = { type: "message", role: "user", content: "Follow-up question" };
+  const rejected = [
+    ["real call ID", [codexPageContext({ call_id: "private-call-canary" })]],
+    ["null call ID", [codexPageContext({ call_id: null })]],
+    ["empty call ID", [codexPageContext({ call_id: "" })]],
+    ["different namespace", [codexPageContext({ namespace: "functions" })]],
+    ["different name", [codexPageContext({ name: "codex_apps_github_read_canary" })]],
+    ["unknown key", [codexPageContext({ unknown: "private-extra-canary" })]],
+    ["invalid Page part", [codexPageContext({ name: "codex_apps_selected_page_part_2_of_1" })]],
+    ["noncanonical Page part", [codexPageContext({ name: "codex_apps_selected_page_part_1_of_1\n" })]],
+    ["invalid output", [codexPageContext({ output: [{ type: "input_text", text: "private-text-canary" }] })]],
+    ["invalid ID", [codexPageContext({ id: "fco_01234567-89AB-4CDE-8F01-23456789ABCD" })]],
+    ["invalid metadata", [codexPageContext({ internal_chat_message_metadata_passthrough: [] })]],
+    ["mixed with a genuine result", [page, {
+      type: "function_call_output", call_id: "private-call-canary", output: "private-result-canary",
+    }]],
+    ["mixed with tool search", [page, { type: "tool_search_output", call_id: "private-search-canary", tools: [] }]],
+    ["required tools", [page], { tool_choice: "required" }],
+    ["named tool", [page], { tool_choice: { type: "function", name: "private-tool-canary" } }],
+    ["LM Studio", [page], { model: "lmstudio/example-model" }],
+  ];
+  for (const [label, history, extras] of rejected) {
+    const result = await proxy.send({ model: OLLAMA_SLUG, input: [...history, user], ...extras });
+    assert.equal(result.status, 400, label);
+    assert.equal(JSON.parse(result.body).error.code, "UNSUPPORTED_TOOL_CHOICE", label);
+    assert.doesNotMatch(result.body.toString(), /canary|codex_apps_|fco_/u, label);
+  }
+  assert.deepEqual(proxy.upstreamRequests, []);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.deepEqual((await proxy.health()).providers, []);
 });
 
 test("Ollama preserves reported counts for an output limit, and invalid or absent timing clears speed", async (t) => {

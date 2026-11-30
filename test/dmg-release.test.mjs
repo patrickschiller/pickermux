@@ -739,6 +739,17 @@ test("0.50.2 release notes describe the reported Ollama reasoning choices", asyn
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.50.3 release notes describe Ollama follow-ups without forwarding Page data", async (t) => {
+  const value = await fixture(t, "0.50.3");
+  const tag = "v0.50.3";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /Ollama text chats when Codex Desktop adds open or selected Page context/u);
+  assert.match(body, /Page records outside the Ollama request/u);
+  assert.match(body, /Actual tool history and forced tool choices remain blocked/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

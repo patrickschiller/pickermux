@@ -170,6 +170,11 @@ model or a tool-certified route with the required tools.
 [Ollama reasoning settings](docs/CONFIGURATION.md#ollama-reasoning-settings),
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 
+PickerMux 0.50.3 lets Ollama text chats continue when Codex adds context
+from an open or selected Page. Type or paste into the chat any Page text
+you want Ollama to use.
+[Ollama follow-up troubleshooting](docs/TROUBLESHOOTING.md#ollama-follow-up-turns-fail).
+
 ## Optional providers and voice
 
 Custom local or remote Responses providers use explicit model allowlists and

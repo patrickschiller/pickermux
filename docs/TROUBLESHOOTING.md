@@ -212,6 +212,20 @@ and backend versions, and whether a new text chat reproduces it. Keep the
 raw provider log, requests, and responses private.
 [Ollama server logs](https://docs.ollama.com/troubleshooting).
 
+## Ollama follow-up turns fail
+
+If a plain Ollama text chat starts successfully and a later turn fails with
+`UNSUPPORTED_TOOL_CHOICE`, Codex may have added Page context. This can happen
+even with no Page open. Upgrade PickerMux and its installed backend to 0.50.3
+or newer. Fully quit Codex with **Command-Q**, choose **Refresh picker**,
+open Codex again, and retry in the same chat. PickerMux recognizes these Page
+context records and keeps their content outside the Ollama request.
+
+An Ollama chat can continue with previous text messages. If the chat contains
+actual tool calls or results from another model, start a new text chat for
+Ollama. For actions in GitHub, local files, or the shell, choose a native
+Codex model or a tool-certified route with access to the required tools.
+
 ## Companion buttons appear unresponsive
 
 Use the 0.9.2 companion or newer. Earlier builds could drop a manual status

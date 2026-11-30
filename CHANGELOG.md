@@ -14,6 +14,15 @@ The 0.23.x and 0.24.x entries are local milestones included in the public
 
 ## [Unreleased]
 
+## [0.50.3] - 2026-11-30
+
+### Fixed
+
+- Let an Ollama text chat continue when Codex Desktop adds its open or
+  selected Page context on a later turn. PickerMux drops the recognized
+  Page records before routing to Ollama and continues to reject actual
+  tool history and forced tool choices.
+
 ## [0.50.2] - 2026-11-28
 
 ### Added
@@ -1276,6 +1285,7 @@ confirm the release date before tagging. See the
   restores the previous distribution state when activation fails.
 
 [Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.41.2...HEAD
+[0.50.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.3
 [0.50.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.2
 [0.50.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.1
 [0.50.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.50.0

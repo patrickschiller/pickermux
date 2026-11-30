@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.50.3": [
+    "- Continue Ollama text chats when Codex Desktop adds open or selected Page context on a later turn.",
+    "- Keep the recognized Page records outside the Ollama request. Actual tool history and forced tool choices remain blocked on text routes.",
+    "- Upgrade the app and installed backend, fully quit Codex, refresh the picker, then reopen Codex.",
+  ],
   "0.50.2": [
     "- Select each Ollama model’s reported reasoning settings in Codex. PickerMux sends the matching native thinking setting over `/api/chat`.",
     "- For a model with an on/off thinking control, choose **High** for **Thinking on (Ollama)**. The Ollama route supports text chat.",
