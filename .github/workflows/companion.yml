@@ -48,7 +48,9 @@ concurrency:
 jobs:
   companion:
     name: Test and build universal companion
-    runs-on: macos-latest
+    # The macOS 26 hosted image repeatedly failed disk-image packaging.
+    # Regular source and tagged-release verification still use macos-latest.
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - name: Check out repository

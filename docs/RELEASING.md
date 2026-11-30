@@ -76,7 +76,9 @@ node scripts/prepare-dmg-release.mjs --verify /tmp/pickermux-public-0.52.1 --tag
 
 The release builder signs and notarizes the app and DMG separately, staples
 accepted tickets, assesses both with Gatekeeper, and validates the mounted
-image read-only. Staging copies the final DMG bytes under the stable public
+image read-only. If `hdiutil create` reports that the resource is busy, the
+builder retries with a fresh image path in its private work directory.
+Staging copies the final DMG bytes under the stable public
 filename and checks version, production signing status, format, manifest and
 checksum correspondence. Its output contains exactly the DMG,
 `release-notes.md`, and `SHA256SUMS`. The latter two files are internal and
@@ -112,6 +114,8 @@ The tag workflow in `.github/workflows/release.yml` performs these gates:
    generated notes file. An existing release is refused; assets are never
    replaced with `--clobber`.
 
+The hosted development DMG check in `companion.yml` uses macOS 15. The
+source and tagged-release checks use `macos-latest`.
 The separately dispatched signing job in `companion.yml` remains useful for
 reviewing a signed candidate before tagging. It does not publish a Release.
 Do not enable automation with a missing runner or environment, or substitute
