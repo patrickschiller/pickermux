@@ -2161,6 +2161,8 @@ export function createResponsesProxy({
             ...(ollamaToolRequest ? {
               ollamaWireModel, toolCodec: responseCodec, noArgumentTools: prepared.noArgumentTools,
               requireToolCall: normalized.tool_choice === "required",
+              serializeToolCalls: !certificationRequest && route.toolsEnabled === true &&
+                [undefined, "auto"].includes(normalized.tool_choice),
             } : {}),
           };
         }

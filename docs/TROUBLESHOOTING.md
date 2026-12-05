@@ -231,14 +231,16 @@ versions. Keep the original request body private.
 
 Ollama can start `/api/chat` with HTTP 200 and then fail during generation.
 PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
-streams. Each Ollama response can request one tool. Codex can supply its
-result and let the model request another in the next response.
+streams. Codex receives at most one tool call per reply. If Ollama sends
+several optional calls, PickerMux validates the full response and passes
+only the first. Codex can supply its result and let the model request
+another in the next reply.
 
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
 | `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
-| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more than one call in a single model response, including calls spread across stream chunks. Ask for one tool call per reply and wait for its result. |
+| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more calls than the request permits, including calls spread across stream chunks. Ask for one tool call per reply and wait for its result. |
 | `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |
 | `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. The fixed marker in the message identifies the failed check. |
 | `OLLAMA_TOOL_CALL_TRUNCATED` | Ollama reached the output limit while returning a tool call. |

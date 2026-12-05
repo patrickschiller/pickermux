@@ -786,6 +786,146 @@ test("Ollama keeps visible text and its stream indices when a tool was also call
   assert.deepEqual(events.at(-1).response.output.map(({ type }) => type), ["message", "function_call"]);
 });
 
+test("Ollama serializes a validated optional batch to its first call", () => {
+  const secondTool = { ...functionTool, name: "look_up_later" };
+  const { toolCodec } = normalizeTools({
+    input: "Read the numbers in order.", tools: [functionTool, secondTool],
+    parallel_tool_calls: false,
+  });
+  const options = { ...modelResponse, ollamaWireModel: wireModel, toolCodec, serializeToolCalls: true };
+  const first = nativeCall();
+  const second = nativeCall(secondTool.name, { number: 42 });
+  delete second.id;
+  second.function.index = 1;
+  const assertFirst = (output) => {
+    assert.equal(output.length, 1);
+    assert.equal(output[0].type, "function_call");
+    assert.equal(output[0].name, functionTool.name);
+    assert.deepEqual(JSON.parse(output[0].arguments), { number: 7 });
+    assert.doesNotMatch(JSON.stringify(output), /call_provider_|look_up_later/u);
+  };
+  const grouped = toolsRecord(completed("Ambiguous native commentary."), [first, second]);
+  assertFirst(JSON.parse(transformOllamaChatJson(line(grouped), options)).output);
+
+  const beforeCall = "I will look up the first number.";
+  const split = [
+    record(beforeCall, { model: wireModel }),
+    toolsRecord(record("Ambiguous first-call commentary."), [first]),
+    record("Ambiguous post-call commentary.", { model: wireModel }),
+    toolsRecord(record("Ambiguous second-call commentary."), [second]),
+    completed("Ambiguous terminal commentary.", { model: wireModel }),
+  ];
+  for (const [frames, expectedText] of [[[grouped], []], [split, [beforeCall]]]) {
+    const stream = createOllamaChatSseTransformer(options);
+    for (const frame of frames) {
+      const interim = stream.push(line(frame));
+      assert.doesNotMatch(Buffer.concat(interim).toString(), /function_call|look_up_later|Ambiguous/u);
+      assert.equal(stream.hasTerminalEvent(), false);
+    }
+    const events = decodeEvents(stream.finish());
+    const output = events.at(-1).response.output;
+    assertFirst(output.filter(({ type }) => type === "function_call"));
+    assert.deepEqual(output.filter(({ type }) => type === "message")
+      .flatMap(({ content }) => content.map(({ text }) => text)), expectedText);
+    assert.deepEqual(
+      events.filter(({ type, item }) => type === "response.output_item.done" && item.type === "function_call")
+        .map(({ item }) => item.name),
+      [functionTool.name],
+    );
+    assert.doesNotMatch(JSON.stringify(events), /call_provider_|look_up_later|Ambiguous/u);
+    assert.equal(stream.hasTerminalEvent(), true);
+  }
+
+  const single = createOllamaChatSseTransformer(options);
+  const singleCallFrame = toolsRecord(record("First"), [first]);
+  assert.doesNotMatch(Buffer.concat(single.push(line(singleCallFrame))).toString(), /function_call/u);
+  assert.deepEqual(single.push(line(completed(" only.", { model: wireModel }))), []);
+  const singleOutput = decodeEvents(single.finish()).at(-1).response.output;
+  assert.equal(singleOutput[0].content[0].text, "First only.");
+  assertFirst(singleOutput.slice(1));
+});
+
+test("Ollama serial fallback keeps invalid batches and unfinished streams non-executable", () => {
+  const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
+  const reports = [];
+  const options = {
+    ...modelResponse, ollamaWireModel: wireModel, toolCodec,
+    serializeToolCalls: true, onProjectedResponse: (...data) => reports.push(data),
+  };
+  const first = nativeCall();
+  const later = (index, call = nativeCall()) => ({
+    ...call, id: "call_provider_second", function: { ...call.function, index },
+  });
+  for (const [second, code, diagnostic] of [
+    [later(1, nativeCall("private-unadvertised")), "OLLAMA_TOOL_CALL_NOT_ADVERTISED"],
+    [later(1, nativeCall(functionTool.name, ["private-argument"])), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ARGUMENTS"],
+    [{ ...later(1), id: first.id }, "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ENVELOPE"],
+    [later(0), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_INDEX"],
+    [later(2), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_INDEX"],
+  ]) {
+    const validate = (error) => {
+      assert.equal(error.statusCode, 502);
+      assert.equal(error.code, code);
+      assert.equal(ollamaToolCallDiagnostic(error), diagnostic);
+      assert.doesNotMatch(error.message, /private/u);
+      return true;
+    };
+    const grouped = line(toolsRecord(completed(""), [first, second]));
+    assert.throws(() => transformOllamaChatJson(grouped, options), validate);
+    const stream = createOllamaChatSseTransformer(options);
+    const early = stream.push(line(toolsRecord(record(""), [first])));
+    assert.doesNotMatch(Buffer.concat(early).toString(), /function_call/u);
+    assert.throws(() => stream.push(line(toolsRecord(record(""), [second]))), validate);
+    assert.throws(() => stream.finish());
+    assert.equal(stream.hasTerminalEvent(), false);
+  }
+
+  const twoCalls = [first, later(1)];
+  const truncated = line(toolsRecord(completed("", { done_reason: "length" }), twoCalls));
+  assert.throws(() => transformOllamaChatJson(truncated, options), { code: "OLLAMA_TOOL_CALL_TRUNCATED" });
+  for (const [tail, code] of [
+    [[], "OLLAMA_STREAM_INCOMPLETE"],
+    [[line(completed("", { model: wireModel, done_reason: "length" }))], "OLLAMA_TOOL_CALL_TRUNCATED"],
+    [[line(completed("", { model: wireModel })), Buffer.from([0xc3])], "UPSTREAM_RESPONSE_ERROR"],
+  ]) {
+    const stream = createOllamaChatSseTransformer(options);
+    const early = stream.push(line(toolsRecord(record(""), twoCalls)));
+    assert.doesNotMatch(Buffer.concat(early).toString(), /function_call/u);
+    assert.throws(() => {
+      for (const chunk of tail) {
+        assert.doesNotMatch(Buffer.concat(stream.push(chunk)).toString(), /function_call/u);
+      }
+      stream.finish();
+    }, { code });
+    assert.equal(stream.hasTerminalEvent(), false);
+  }
+
+  const completedBatch = line(toolsRecord(completed(""), twoCalls));
+  const noTools = normalizeTools({ input: "Answer without tools.", tools: [functionTool], tool_choice: "none" });
+  assert.throws(() => transformOllamaChatJson(completedBatch, { ...options, toolCodec: noTools.toolCodec }), {
+    code: "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
+  });
+  const excessiveBatch = [first, ...Array.from({ length: 8 }, (_, offset) => ({
+    ...later(offset + 1), id: `call_provider_extra_${offset}`,
+  }))];
+  assert.throws(() => transformOllamaChatJson(line(toolsRecord(completed(""), excessiveBatch)), options), {
+    code: "OLLAMA_MULTIPLE_TOOL_CALLS",
+  });
+  const required = { ...options, requireToolCall: true };
+  for (const strict of [required, { ...options, serializeToolCalls: false }]) {
+    assert.throws(() => transformOllamaChatJson(completedBatch, strict), { code: "OLLAMA_MULTIPLE_TOOL_CALLS" });
+    const stream = createOllamaChatSseTransformer(strict);
+    const early = stream.push(line(toolsRecord(record(""), [first])));
+    assert.doesNotMatch(Buffer.concat(early).toString(), /function_call/u);
+    assert.throws(
+      () => stream.push(line(toolsRecord(record(""), [twoCalls[1]]))),
+      { code: "OLLAMA_MULTIPLE_TOOL_CALLS" },
+    );
+    assert.equal(stream.hasTerminalEvent(), false);
+  }
+  assert.deepEqual(reports, []);
+});
+
 test("Ollama rejects unauthorized, partial, ambiguous and oversized function output", () => {
   const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
   const reports = [];

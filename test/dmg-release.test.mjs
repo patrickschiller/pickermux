@@ -822,6 +822,17 @@ test("0.52.2 release notes cover direct menu actions and Ollama certification im
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.53.0 release notes explain sequential Ollama tools and compacted-history recovery", async (t) => {
+  const value = await fixture(t, "0.53.0");
+  const tag = "v0.53.0";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /optional tool calls.*validates the complete response.*gives Codex the first call/u);
+  assert.match(body, /fixed diagnostic markers.*already compacted a chat.*start a new chat with Ollama/u);
+  assert.match(body, /Direct certifications remain valid when the model, provider, and Codex version still match/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

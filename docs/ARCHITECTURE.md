@@ -94,9 +94,14 @@ declarations to request-local native Ollama function names. It projects
 validated tool calls and their matching history back to the Responses
 contract. Only calls authorized for the current request can be emitted to
 Codex. When a live certified request includes tools, PickerMux instructs
-the model to emit at most one call and wait for its result. The adapter
-validates that limit on every Ollama response. A task can request more
-tools across successive model responses. Codex runs tools and owns approval.
+the model to emit at most one call and wait for its result. For ordinary
+certified requests where a call is optional, it can validate up to eight
+consecutively numbered Ollama calls in the same response. It exposes only
+index zero after a successful completion and clean EOF. Later calls and
+any accompanying text that could imply they ran are omitted from replay.
+Malformed or unadvertised calls anywhere in the response prevent tool
+output. Explicitly required calls and certification probes still require a
+single call. Codex runs tools and owns approval.
 Ollama’s Direct mode covers function tools and matching tool results. For an
 explicitly closed empty argument schema, the adapter advertises one fixed
 boolean field to Ollama. Only that exact value decodes to an empty argument

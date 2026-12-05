@@ -214,8 +214,10 @@ Setup and provider switching leave Ollama certification to this explicit
 action.
 
 Direct mode supplies the function schemas available to Codex for the task.
-Each Ollama response can request one tool call. PickerMux 0.52.1 instructs
-the model to wait for that result before requesting another tool. Codex
+Codex receives at most one tool call per response. If Ollama sends several
+optional calls, PickerMux validates the entire response before passing on
+the first call. The model must request any subsequent tool after it receives
+the first result. Codex
 controls execution, sandbox rules, and approvals. Deferred Tool Search
 and context compaction are outside this Ollama mode.
 [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling),

@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.53.0": [
+    "- Continue multi-step Ollama tasks when the model emits several optional tool calls. PickerMux validates the complete response, gives Codex the first call, and waits for its result before the next action.",
+    "- Explain invalid Ollama calls with fixed diagnostic markers. If another model already compacted a chat, start a new chat with Ollama or continue with the original model.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+  ],
   "0.52.2": [
     "- See available actions such as **Certify models…** and **Repair after a Codex update…** directly in the menu bar panel.",
     "- Fix Ollama compatibility for functions with a closed empty argument schema. Codex still receives empty arguments. Certification replays the validated assistant text, tool call, and result at each additional reasoning level.",

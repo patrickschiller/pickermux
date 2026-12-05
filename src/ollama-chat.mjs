@@ -16,6 +16,7 @@ const MAX_NDJSON_LINE_BYTES = 1024 * 1024;
 const MAX_ARGUMENT_BYTES = 64 * 1024;
 const MAX_ARGUMENT_DEPTH = 128;
 const MAX_ARGUMENT_NODES = 10_000;
+const MAX_SERIAL_TOOL_CALLS = 8;
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
 const NO_ARGUMENTS_PARAMETER = "pickermux_no_arguments";
 const TOOL_CALL_DIAGNOSTICS = new Set([
@@ -461,7 +462,37 @@ function parseOllamaJson(source, allowToolCalls) {
   }
 }
 
-function readChunk(source, wireModel, toolCodec, noArgumentTools, hasPreviousToolCall = false) {
+function validateWireToolCall(call, toolCodec, noArgumentTools, expectedIndex) {
+  toolCallAssert(
+    onlyKeys(call, ["id", "function"]) &&
+    (call.id === undefined || (validName(call.id) && call.id.length <= 256)) &&
+    onlyKeys(call.function, ["index", "name", "arguments"]) &&
+    toolName(call.function.name),
+    "OLLAMA_TOOL_ENVELOPE",
+  );
+  const { index, name, arguments: wireArgs } = call.function;
+  toolCallAssert(
+    Number.isSafeInteger(index) && index >= 0 && (expectedIndex === undefined || index === expectedIndex),
+    "OLLAMA_TOOL_INDEX",
+  );
+  if (!toolCodec.allowedWireNames.has(name) || toolCodec.historyOnlyWireNames?.has(name)) {
+    throw ollamaResponseError("OLLAMA_TOOL_CALL_NOT_ADVERTISED", "Ollama called a function outside the current inventory");
+  }
+  validateArguments(wireArgs, (condition) => toolCallAssert(condition, "OLLAMA_TOOL_ARGUMENTS"));
+  const args = JSON.stringify(wireArgs);
+  toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES, "OLLAMA_TOOL_ARGUMENT_LIMIT");
+  if (!noArgumentTools?.has(name)) return args;
+  toolCallAssert(
+    Object.keys(wireArgs).length === 1 && Object.hasOwn(wireArgs, NO_ARGUMENTS_PARAMETER) &&
+    wireArgs[NO_ARGUMENTS_PARAMETER] === true,
+    "OLLAMA_TOOL_MARKER",
+  );
+  return "{}";
+}
+
+function readChunk(source, wireModel, toolCodec, noArgumentTools, {
+  previousCalls = 0, serialToolIds,
+} = {}) {
   const allowToolCalls = isPinnedWireModel(wireModel) && toolCodec?.allowedWireNames instanceof Set &&
     toolCodec.allowedWireNames.size > 0 && toolCodec.maxAuthorizedCalls >= 1;
   const value = parseOllamaJson(source, allowToolCalls);
@@ -476,54 +507,38 @@ function readChunk(source, wireModel, toolCodec, noArgumentTools, hasPreviousToo
     onlyKeys(value.message, ["role", "content", "thinking", "tool_calls"]) && value.message.role === "assistant" &&
     typeof value.message.content === "string" &&
     (value.message.thinking === undefined || typeof value.message.thinking === "string"));
-  if (value.message.tool_calls !== undefined) {
-    responseAssert(allowToolCalls);
-    toolCallAssert(
-      Array.isArray(value.message.tool_calls) && value.message.tool_calls.length > 0,
-      "OLLAMA_TOOL_ENVELOPE",
-    );
-    assertSingleToolCall(value.message.tool_calls.length === 1);
-    const call = value.message.tool_calls[0];
-    toolCallAssert(
-      onlyKeys(call, ["id", "function"]) &&
-      (call.id === undefined || (validName(call.id) && call.id.length <= 256)) &&
-      onlyKeys(call.function, ["index", "name", "arguments"]) &&
-      toolName(call.function.name),
-      "OLLAMA_TOOL_ENVELOPE",
-    );
-    // Ollama numbers calls across frames. A nonzero index can describe a later
-    // call, which must still pass validation before it can be classified.
-    const index = call.function.index;
-    toolCallAssert(
-      Number.isSafeInteger(index) && index >= 0 && (hasPreviousToolCall || index === 0),
-      "OLLAMA_TOOL_INDEX",
-    );
-    if (!toolCodec.allowedWireNames.has(call.function.name) || toolCodec.historyOnlyWireNames?.has(call.function.name)) {
-      throw ollamaResponseError("OLLAMA_TOOL_CALL_NOT_ADVERTISED", "Ollama called a function outside the current inventory");
+  const calls = value.message.tool_calls;
+  if (calls === undefined) return { value, callCount: 0 };
+  responseAssert(allowToolCalls);
+  toolCallAssert(Array.isArray(calls) && calls.length > 0, "OLLAMA_TOOL_ENVELOPE");
+  assertSingleToolCall(serialToolIds
+    ? previousCalls + calls.length <= MAX_SERIAL_TOOL_CALLS
+    : calls.length === 1);
+  let firstCall;
+  for (const [offset, call] of calls.entries()) {
+    const position = previousCalls + offset;
+    // Validate even discarded calls, and require Ollama's exact sequence before
+    // treating a batch as optional follow-ups. A required call is still strict.
+    const expectedIndex = serialToolIds || position === 0 ? position : undefined;
+    const args = validateWireToolCall(call, toolCodec, noArgumentTools, expectedIndex);
+    if (serialToolIds && call.id !== undefined) {
+      toolCallAssert(!serialToolIds.has(call.id), "OLLAMA_TOOL_ENVELOPE");
+      serialToolIds.add(call.id);
     }
-    const wireArgs = call.function.arguments;
-    validateArguments(wireArgs, (condition) => toolCallAssert(condition, "OLLAMA_TOOL_ARGUMENTS"));
-    const args = JSON.stringify(wireArgs);
-    toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES, "OLLAMA_TOOL_ARGUMENT_LIMIT");
-    const noArguments = noArgumentTools?.has(call.function.name);
-    if (noArguments) {
-      toolCallAssert(
-        Object.keys(wireArgs).length === 1 && Object.hasOwn(wireArgs, NO_ARGUMENTS_PARAMETER) &&
-        wireArgs[NO_ARGUMENTS_PARAMETER] === true,
-        "OLLAMA_TOOL_MARKER",
-      );
-    }
-    assertSingleToolCall(!hasPreviousToolCall);
-    return { value, call: {
+    if (position === 0) firstCall = { name: call.function.name, arguments: args };
+  }
+  assertSingleToolCall(Boolean(serialToolIds) || previousCalls === 0);
+  return {
+    value,
+    callCount: calls.length,
+    call: firstCall && {
       type: "function_call",
       id: syntheticId("fc"),
       call_id: syntheticId("call"),
-      name: call.function.name,
-      arguments: noArguments ? "{}" : args,
+      ...firstCall,
       status: "completed",
-    } };
-  }
-  return { value };
+    },
+  };
 }
 
 function count(value) {
@@ -650,17 +665,23 @@ function projectTerminalCall(call, value, { toolCodec, requireToolCall }) {
 
 export function transformOllamaChatJson(buffer, {
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
-  toolCodec, noArgumentTools, requireToolCall = false, onProjectedResponse, onGenerationDuration,
+  toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
+  onProjectedResponse, onGenerationDuration,
 } = {}) {
   responseAssert(Buffer.isBuffer(buffer) && buffer.length <= maxBytes);
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
   const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
-  const { value, call } = readChunk(source, state.wireModel, toolCodec, noArgumentTools);
+  const { value, call, callCount } = readChunk(source, state.wireModel, toolCodec, noArgumentTools, {
+    serialToolIds: serializeToolCalls === true && requireToolCall === false ? new Set() : undefined,
+  });
   responseAssert(value.done);
   const publicCall = projectTerminalCall(call, value, { toolCodec, requireToolCall });
   const status = terminalStatus(value);
   const usage = terminalUsage(value, Boolean(value.message.thinking));
-  const result = Buffer.from(JSON.stringify(envelope(state, status, value.message.content, usage, publicCall)));
+  // Ollama aggregates non-streaming text, so its placement relative to the
+  // discarded calls cannot be recovered.
+  const text = callCount > 1 ? "" : value.message.content;
+  const result = Buffer.from(JSON.stringify(envelope(state, status, text, usage, publicCall)));
   publishMetrics(value, status, usage, { onProjectedResponse, onGenerationDuration });
   return result;
 }
@@ -668,11 +689,14 @@ export function transformOllamaChatJson(buffer, {
 /** Ollama emits NDJSON; produce the Responses lifecycle upon clean EOF. */
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
-  toolCodec, noArgumentTools, requireToolCall = false, onProjectedResponse, onGenerationDuration, onProgressSample,
+  toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
+  onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const text = [];
+  const serialToolIds = serializeToolCalls === true && requireToolCall === false ? new Set() : undefined;
+  const textAfterCall = [];
   let buffered = "";
   let bufferedBytes = 0;
   let receivedBytes = 0;
@@ -682,6 +706,7 @@ export function createOllamaChatSseTransformer({
   let failed = false;
   let terminal;
   let toolCall;
+  let previousCalls = 0;
   let thinkingReported = false;
   let sequence = 0;
   const address = { item_id: state.itemId, output_index: 0, content_index: 0 };
@@ -717,7 +742,11 @@ export function createOllamaChatSseTransformer({
     responseAssert(Buffer.byteLength(line) <= MAX_NDJSON_LINE_BYTES);
     if (/^[ \t\r]*$/u.test(line)) return;
     responseAssert(terminal === undefined);
-    const { value, call } = readChunk(line, state.wireModel, toolCodec, noArgumentTools, toolCall !== undefined);
+    const { value, call, callCount } = readChunk(line, state.wireModel, toolCodec, noArgumentTools, {
+      previousCalls,
+      serialToolIds,
+    });
+    previousCalls += callCount;
     if (call) toolCall = call;
     thinkingReported ||= Boolean(value.message.thinking);
     if (value.done) {
@@ -727,8 +756,9 @@ export function createOllamaChatSseTransformer({
       return;
     }
     begin(output);
-    appendText(output, value.message.content);
-    publishProgressSample(value.message, call !== undefined, onProgressSample);
+    if (serialToolIds && previousCalls > 0) textAfterCall.push(value.message.content);
+    else appendText(output, value.message.content);
+    publishProgressSample(value.message, callCount > 0, onProgressSample);
   }
   function push(chunk) {
     responseAssert(!failed && !ended);
@@ -771,7 +801,11 @@ export function createOllamaChatSseTransformer({
     }
     const output = [];
     begin(output);
-    appendText(output, terminal.message.content);
+    // Text after the first native call must not imply that discarded calls ran.
+    if (previousCalls <= 1) {
+      for (const delta of textAfterCall) appendText(output, delta);
+      appendText(output, terminal.message.content);
+    }
     const fullText = text.join("");
     const status = terminalStatus(terminal);
     const usage = terminalUsage(terminal, thinkingReported);

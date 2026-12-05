@@ -17,12 +17,15 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-05
+
 ### Fixed
 
-- Report multiple Ollama tool calls consistently when they arrive in separate
-  stream chunks. PickerMux rejects the response before issuing a tool call.
-- Ask Ollama to end its response after the next tool call in a multi-step
-  task. Report fixed diagnostic markers for invalid tool calls.
+- Keep multi-step Ollama tasks moving when the model emits several optional
+  calls at once. PickerMux validates the complete response, gives Codex the
+  first call, and lets the model decide the next action after its result.
+- Report fixed diagnostic markers for invalid Ollama tool calls. Required
+  tool calls and certification probes still reject additional calls.
 - Explain how to resume when a chat carries an encrypted checkpoint from
   another model and the user switches to Ollama.
 
@@ -1360,7 +1363,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.52.2...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.53.0...HEAD
+[0.53.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.0
 [0.52.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.2
 [0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2

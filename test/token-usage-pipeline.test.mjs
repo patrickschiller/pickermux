@@ -444,6 +444,11 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
       message: { role: "assistant", content: "", tool_calls: [{
         id: "native-call-canary", function: { index: 0, name: tool.function.name, arguments: { filename: "package.json" } },
       }] },
+    }), ollamaReply("", {
+      model: OLLAMA_PINNED_MODEL,
+      message: { role: "assistant", content: "", tool_calls: [{
+        id: "discarded-id-canary", function: { index: 1, name: tool.function.name, arguments: { filename: "discarded-argument-canary" } },
+      }] },
     }), ollamaTerminal("", { model: OLLAMA_PINNED_MODEL })));
   }, { body: JSON.stringify(ollamaTerminal("Version 0.51.0", { model: OLLAMA_PINNED_MODEL })) });
   const user = { type: "message", role: "user", content: "Read the package version" };
@@ -466,9 +471,10 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
   const call = events.find((event) => event.type === "response.output_item.done" && event.item.type === "function_call").item;
   assert.equal(call.name, "read_version");
   assert.equal(call.namespace, "workspace");
+  assert.equal(events.at(-1).response.output.length, 1);
   assert.deepEqual(JSON.parse(call.arguments), { filename: "package.json" });
   assert.equal(events.at(-1).type, "response.completed");
-  assert.doesNotMatch(first.body.toString(), /native-call-canary|sha256:/u);
+  assert.doesNotMatch(first.body.toString(), /canary|sha256:/u);
 
   const second = await proxy.send({
     model: OLLAMA_SLUG, input: [user, call, {
@@ -487,7 +493,7 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
   assert.equal(replay.body.tools, undefined);
   assert.equal(replay.body.messages.at(-1).content, "0.51.0");
   assert.equal(replay.body.messages.at(-1).tool_call_id, replay.body.messages.at(-2).tool_calls[0].id);
-  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /native-secret-canary|native-cookie-canary|native-call-canary|request_country/u);
+  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /canary|request_country/u);
   assert.deepEqual(proxy.credentialRequests, []);
   assert.equal((await proxy.health()).providers[0].requests, 2);
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
@@ -571,7 +577,7 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
     id: `private-native-canary-${index}`, function: { index, name, arguments: {} },
   });
   const messageWith = (...calls) => ({ role: "assistant", content: "", tool_calls: calls });
-  const run = () => proxy.send({ model: OLLAMA_SLUG, input, tools, tool_choice: "auto", stream: true });
+  const run = (tool_choice = "auto") => proxy.send({ model: OLLAMA_SLUG, input, tools, tool_choice, stream: true });
 
   for (let step = 1; step <= 3; step += 1) {
     proxy.fixtures.push({ headers, body: ndjson(
@@ -589,7 +595,7 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
 
   const cases = [
     ["OLLAMA_MULTIPLE_TOOL_CALLS", [ollamaTerminal("", { ...identity,
-      message: messageWith(nativeToolCall(0), nativeToolCall(1)) })]],
+      message: messageWith(nativeToolCall(0), nativeToolCall(1)) })], undefined, "required"],
     ["OLLAMA_TOOL_CALL_NOT_ADVERTISED", [ollamaTerminal("", { ...identity,
       message: messageWith(nativeToolCall(0, "private-unadvertised-canary")) })]],
     ["OLLAMA_TOOL_CALL_INVALID", [ollamaTerminal("", { ...identity,
@@ -598,13 +604,13 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
       message: messageWith(nativeToolCall(0)) })]],
     ["OLLAMA_STREAM_INCOMPLETE", []],
   ];
-  for (const [code, tail, diagnostic] of cases) {
+  for (const [code, tail, diagnostic, choice] of cases) {
     proxy.fixtures.push((response) => {
       response.writeHead(200, headers);
       response.write(ndjson(ollamaReply("Still checking. ", identity)));
       setTimeout(() => response.end(ndjson(...tail)), 20);
     });
-    const response = await run();
+    const response = await run(choice);
     assert.equal(response.status, 200);
     const events = transcript(response);
     assert.ok(events.some((event) => event.type === "response.output_text.delta"));
