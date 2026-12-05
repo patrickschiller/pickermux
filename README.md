@@ -155,10 +155,13 @@ after certification and select the exact certified model. Certification
 checks tool calls and their results at every reasoning level offered for the
 model. Codex controls tool execution and approvals.
 
-PickerMux asks Ollama for one tool call per response and instructs the model
-to wait for each result before requesting another. A rejected call or an
-incomplete stream receives a specific diagnostic. Run certification again
-after upgrading the installed backend to 0.52.2.
+PickerMux asks Ollama to finish the response after one tool call and wait
+for its result. If it sends several optional calls, Codex receives the first
+only after PickerMux validates the complete response. Rejected calls carry
+a fixed diagnostic. Installations upgrading from before 0.52.2 need to run
+Ollama certification again.
+For chats with compacted history from another model, start a new chat with
+Ollama or continue with the model that created that history.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification) ·
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 

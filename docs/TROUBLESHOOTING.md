@@ -213,6 +213,11 @@ HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED` means PickerMux rejected that
 request before Ollama began generation. A certified model can hit this error
 if the request contains an unsupported shape.
 
+If Codex switches a compacted chat to Ollama, PickerMux reports
+`OLLAMA_COMPACTED_HISTORY_UNSUPPORTED`. Select Ollama before sending the
+first message in a new chat, or continue the existing chat with the model
+that created the compacted history.
+
 PickerMux 0.51.1 accepts larger function inventories within the existing
 request-size bounds and accepts valid Codex `request_country` metadata.
 PickerMux leaves that metadata out of the request to Ollama. Fully quit
@@ -226,18 +231,27 @@ versions. Keep the original request body private.
 
 Ollama can start `/api/chat` with HTTP 200 and then fail during generation.
 PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
-streams. Each Ollama response can request one tool. Codex can supply its
-result and let the model request another in the next response.
+streams. Codex receives at most one tool call per reply. If Ollama sends
+several optional calls, PickerMux validates the full response and passes
+only the first. Codex can supply its result and let the model request
+another in the next reply.
 
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
 | `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
-| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more than one call in a single model response. |
+| `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more calls than the request permits, including calls spread across stream chunks. Ask for one tool call per reply and wait for its result. |
 | `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |
-| `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. |
+| `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. The fixed marker in the message identifies the failed check. |
 | `OLLAMA_TOOL_CALL_TRUNCATED` | Ollama reached the output limit while returning a tool call. |
 | `OLLAMA_STREAM_INCOMPLETE` | The Ollama stream ended without a valid completion frame. |
+
+Invalid call markers distinguish the tool frame (`OLLAMA_TOOL_FRAME`), its
+call envelope (`OLLAMA_TOOL_ENVELOPE`), call index (`OLLAMA_TOOL_INDEX`),
+argument values (`OLLAMA_TOOL_ARGUMENTS`), argument size
+(`OLLAMA_TOOL_ARGUMENT_LIMIT`), and the fixed marker for an argumentless
+tool (`OLLAMA_TOOL_MARKER`). Share the code and marker when reporting a
+failure.
 
 To get these diagnostics, fully quit Codex and update PickerMux.app and its
 installed backend. Matching Direct receipts remain usable. Reopen Codex
