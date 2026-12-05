@@ -639,7 +639,7 @@ test("Ollama certification measures every discovered effort using a distinct res
     assert.deepEqual(probe.tools[0].tools[0].parameters, {
       type: "object", properties: {}, additionalProperties: false,
     });
-    assert.match(probe.input, /no arguments/iu);
+    assert.match(probe.input, /exact name and arguments shown in its schema/u);
   }
   const markers = new Set([output.output]);
   for (const [index, effort] of alternatives.entries()) {
@@ -649,7 +649,7 @@ test("Ollama certification measures every discovered effort using a distinct res
     assert.equal(request.stream, true);
     assert.equal(request.tool_choice, "required");
     assert.deepEqual(request.tools, harness.requests[4].tools);
-    assert.match(request.input, /no arguments/iu);
+    assert.match(request.input, /exact name and arguments shown in its schema/u);
     assert.match(request.input, /verbatim/iu);
     assert.equal(followUp.tool_choice, "none");
     assert.equal(Object.hasOwn(followUp, "previous_response_id"), false);

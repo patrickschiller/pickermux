@@ -15,8 +15,8 @@ const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
   "0.52.2": [
     "- See available actions such as **Certify models…** and **Repair after a Codex update…** directly in the menu bar panel.",
-    "- Clarify that Ollama's parameterless certification tool takes no arguments. Replay the validated assistant text, tool call, and result when checking each additional reasoning level.",
-    "- Update PickerMux.app and its installed backend. Fully quit Codex before certifying an affected model. Matching Direct receipts remain valid.",
+    "- Fix Ollama compatibility for functions with a closed empty argument schema. Codex still receives empty arguments. Certification replays the validated assistant text, tool call, and result at each additional reasoning level.",
+    "- Update PickerMux.app and its installed backend. Fully quit Codex and certify Ollama models again to verify the new tool format.",
   ],
   "0.52.1": [
     "- Switch between LM Studio through `/v1` and local Ollama through native `/api/chat` in **Config → Local provider**. The Ollama CLI with `ollama serve` works by itself.",

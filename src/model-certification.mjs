@@ -174,12 +174,11 @@ export function computeCertificationFingerprint(input) {
   const subject = createCertificationSubject(input);
   const hash = createHash("sha256")
     .update(`model-bridge-certification-v${MODEL_CERTIFICATION_CONTRACT_VERSION}\0`);
-  // Keep recovery records readable while requiring a new pass for the
-  // result-derived full-replay probe. Other provider contracts are unchanged.
+  // Keep recovery records readable when a provider's probe contract changes.
   if (subject.providerKind === "lmstudio-responses") {
     hash.update("lmstudio-certification-probes-v2\0");
   } else if (subject.providerKind === "ollama-chat") {
-    hash.update("ollama-chat-certification-probes-v1\0");
+    hash.update("ollama-chat-certification-probes-v2\0");
   }
   hash.update(JSON.stringify(subject));
   return `sha256:${hash.digest("hex")}`;

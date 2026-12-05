@@ -198,7 +198,8 @@ To test just one, run `pickermux certify --model 'ollama/MODEL:TAG'` with its
 exact picker slug. After a pass, reopen Codex and select that model.
 
 Certification runs the full matrix at the model’s default reasoning effort.
-The parameterless tool checks explicitly ask for an empty argument object.
+The parameterless tool checks require an empty argument object in the response
+returned to Codex. Ollama receives a fixed compatibility field for these tools.
 At each other effort offered in the picker, PickerMux checks a streamed tool
 call and replays its validated assistant text, the call, and its result.
 The model must return the exact fresh value from the result. All checks must
@@ -208,6 +209,7 @@ The receipt binds the model digest, endpoint, Ollama version, configured
 context and reasoning profile, and Codex client version. Repeat certification
 after any bound value changes. A failed or interrupted probe can leave the
 model in text-only mode or behind the recovery barrier until you retry.
+Run Ollama Direct certification again after upgrading the backend to 0.52.2.
 Setup and provider switching leave Ollama certification to this explicit
 action.
 

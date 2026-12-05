@@ -26,9 +26,10 @@ public 0.52.1 release.
 
 ### Fixed
 
-- Clarify empty arguments in Ollama certification probes and preserve the
-  streamed assistant text when checking how each reasoning level uses its
-  tool result.
+- Encode closed, argumentless functions with a checked Ollama-only field.
+  Codex still receives an empty argument object. Preserve the streamed
+  assistant text when checking how each reasoning level uses its tool result.
+  Run Ollama Direct certification again after updating the backend.
 
 ## [0.52.1] - 2026-11-30
 

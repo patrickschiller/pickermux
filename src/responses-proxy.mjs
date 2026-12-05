@@ -46,9 +46,9 @@ import {
   transformMlxChatJson,
 } from "./mlx-chat.mjs";
 import {
-  createOllamaChatRequest,
   createOllamaChatSseTransformer,
   omitOllamaCompanionPageContext,
+  prepareOllamaChatRequest,
   transformOllamaChatJson,
 } from "./ollama-chat.mjs";
 import {
@@ -2128,11 +2128,12 @@ export function createResponsesProxy({
               (entry) => entry !== "reasoning.encrypted_content" && entry !== "output.encrypted_content",
             );
           }
-          outboundBody = createOllamaChatRequest(normalized, route, {
+          const prepared = prepareOllamaChatRequest(normalized, route, {
             maxBytes: limits.requestBodyBytes,
             allowTools: ollamaToolRequest,
             toolCodec: responseCodec,
           });
+          outboundBody = prepared.encoded;
           if (ollamaToolRequest && !await verifyOllamaToolServer({
             baseUrl: base.origin, capabilities: route.ollamaCapabilities,
           }).catch(() => false)) {
@@ -2145,7 +2146,8 @@ export function createResponsesProxy({
             model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
             reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
             ...(ollamaToolRequest ? {
-              ollamaWireModel, toolCodec: responseCodec, requireToolCall: normalized.tool_choice === "required",
+              ollamaWireModel, toolCodec: responseCodec, noArgumentTools: prepared.noArgumentTools,
+              requireToolCall: normalized.tool_choice === "required",
             } : {}),
           };
         }

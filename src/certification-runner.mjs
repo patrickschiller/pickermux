@@ -488,9 +488,7 @@ function namespaceTools({ ollama }) {
         {
           type: "function",
           name: "confirm",
-          description: ollama
-            ? "Confirm the tool roundtrip. This function takes no arguments."
-            : "Confirm the tool roundtrip",
+          description: "Confirm the tool roundtrip",
           parameters: ollama
             ? { type: "object", properties: {}, additionalProperties: false }
             : {},
@@ -506,8 +504,8 @@ const TOOL_PROBE_MAX_OUTPUT_TOKENS = 2_048;
 const TOOL_RESULT_INSTRUCTIONS =
   "After the requested function call completes, reply with exactly the tool result text and nothing else.";
 const OLLAMA_NAMESPACE_PROMPT =
-  "Call the only available function exactly once, with no arguments. " +
-  "Do not include parameter fields or placeholder values.";
+  "Call the only available function exactly once using the exact name and " +
+  "arguments shown in its schema. Make a native tool call.";
 const OLLAMA_NAMESPACE_REPLAY_PROMPT =
   `${OLLAMA_NAMESPACE_PROMPT} After receiving its result, copy the result text verbatim as your entire final answer.`;
 

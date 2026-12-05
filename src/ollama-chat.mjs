@@ -17,6 +17,7 @@ const MAX_ARGUMENT_BYTES = 64 * 1024;
 const MAX_ARGUMENT_DEPTH = 128;
 const MAX_ARGUMENT_NODES = 10_000;
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
+const NO_ARGUMENTS_PARAMETER = "pickermux_no_arguments";
 const SERIAL_TOOL_INSTRUCTIONS = "If you need a tool, make at most one complete tool call in each response. " +
   "Wait for its result before making another call. Answer when you have enough context.";
 const REQUEST_KEYS = [
@@ -125,6 +126,16 @@ function textContent(content, role) {
   }).join("");
 }
 
+function isClosedEmptyToolSchema(parameters) {
+  return onlyKeys(parameters, ["type", "properties", "additionalProperties", "required"]) &&
+    Object.hasOwn(parameters, "type") && parameters.type === "object" &&
+    Object.hasOwn(parameters, "properties") && isObject(parameters.properties) &&
+    Object.keys(parameters.properties).length === 0 &&
+    Object.hasOwn(parameters, "additionalProperties") && parameters.additionalProperties === false &&
+    (!Object.hasOwn(parameters, "required") ||
+      (Array.isArray(parameters.required) && parameters.required.length === 0));
+}
+
 function toolInventory(body, allowTools) {
   requestAssert(body.tools === undefined || (Array.isArray(body.tools) &&
     (allowTools || body.tools.length === 0)));
@@ -137,7 +148,22 @@ function toolInventory(body, allowTools) {
       isObject(tool.parameters));
     // Native ToolFunction receives the schema without Responses-only flags.
     const { name, description, parameters } = tool;
-    tools.set(name, { type: "function", function: { name, description, parameters } });
+    const noArguments = isClosedEmptyToolSchema(parameters);
+    // Some native templates require a parameter block even for empty tools.
+    // Give only a closed empty schema a wire parameter whose value is fixed.
+    const definition = noArguments
+      ? {
+          name,
+          description: [description, `Set ${NO_ARGUMENTS_PARAMETER} to true.`].filter(Boolean).join(" "),
+          parameters: {
+            type: "object",
+            properties: { [NO_ARGUMENTS_PARAMETER]: { type: "boolean", enum: [true] } },
+            required: [NO_ARGUMENTS_PARAMETER],
+            additionalProperties: false,
+          },
+        }
+      : { name, description, parameters };
+    tools.set(name, { noArguments, wireTool: { type: "function", function: definition } });
   }
   return tools;
 }
@@ -195,7 +221,11 @@ function conversationMessages(body, tools, toolCodec) {
       requestAssert(completeToolHistoryItem(item, CALL_KEYS) && tools.has(item.name) &&
         !seenCalls.has(item.call_id) && typeof item.arguments === "string" &&
         Buffer.byteLength(item.arguments) <= MAX_ARGUMENT_BYTES);
-      const args = parseToolArguments(item.arguments);
+      let args = parseToolArguments(item.arguments);
+      if (tools.get(item.name).noArguments) {
+        requestAssert(Object.keys(args).length === 0);
+        args = { [NO_ARGUMENTS_PARAMETER]: true };
+      }
       // Only the provider's projected call and result share this request-local ID.
       const nativeCall = { id: syntheticId("call"), function: { index: 0, name: item.name, arguments: args } };
       seenCalls.add(item.call_id);
@@ -249,7 +279,11 @@ function ollamaThinking(body, route) {
   return profile.ollamaThinkByEffort[effort];
 }
 
-export function createOllamaChatRequest(body, route, {
+export function createOllamaChatRequest(body, route, options) {
+  return prepareOllamaChatRequest(body, route, options).encoded;
+}
+
+export function prepareOllamaChatRequest(body, route, {
   maxBytes = MAX_RESPONSE_BYTES, allowTools = false, toolCodec,
 } = {}) {
   requestAssert(typeof allowTools === "boolean" && onlyKeys(body, REQUEST_KEYS) && validName(route?.upstreamModel) &&
@@ -290,7 +324,11 @@ export function createOllamaChatRequest(body, route, {
     options.num_predict = body.max_output_tokens;
   }
   const tools = toolInventory(body, allowTools);
-  const advertised = selectTools(body.tool_choice, tools, allowTools);
+  const noArgumentTools = new Set();
+  const advertised = selectTools(body.tool_choice, tools, allowTools).map(({ noArguments, wireTool }) => {
+    if (noArguments) noArgumentTools.add(wireTool.function.name);
+    return wireTool;
+  });
   const wireModel = allowTools ? route.ollamaWireModel : localName(route.upstreamModel);
   requestAssert(allowTools ? isPinnedWireModel(wireModel) : validName(wireModel));
   const messages = conversationMessages(body, tools, toolCodec);
@@ -311,7 +349,7 @@ export function createOllamaChatRequest(body, route, {
     ...(Object.keys(options).length === 0 ? {} : { options }),
   }));
   requestAssert(Number.isSafeInteger(maxBytes) && maxBytes > 0 && encoded.length <= maxBytes);
-  return encoded;
+  return { encoded, noArgumentTools };
 }
 
 function parseCheckedJson(source, { maxDepth, maxNodes, keyCheck, containerCheck, assert }) {
@@ -406,7 +444,7 @@ function parseOllamaJson(source, allowToolCalls) {
   }
 }
 
-function readChunk(source, wireModel, toolCodec) {
+function readChunk(source, wireModel, toolCodec, noArgumentTools) {
   const allowToolCalls = isPinnedWireModel(wireModel) && toolCodec?.allowedWireNames instanceof Set &&
     toolCodec.allowedWireNames.size > 0 && toolCodec.maxAuthorizedCalls >= 1;
   const value = parseOllamaJson(source, allowToolCalls);
@@ -433,15 +471,21 @@ function readChunk(source, wireModel, toolCodec) {
     if (!toolCodec.allowedWireNames.has(call.function.name) || toolCodec.historyOnlyWireNames?.has(call.function.name)) {
       throw ollamaResponseError("OLLAMA_TOOL_CALL_NOT_ADVERTISED", "Ollama called a function outside the current inventory");
     }
-    validateArguments(call.function.arguments, toolCallAssert);
-    const args = JSON.stringify(call.function.arguments);
+    const wireArgs = call.function.arguments;
+    validateArguments(wireArgs, toolCallAssert);
+    const args = JSON.stringify(wireArgs);
     toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES);
+    const noArguments = noArgumentTools?.has(call.function.name);
+    if (noArguments) {
+      toolCallAssert(Object.keys(wireArgs).length === 1 && Object.hasOwn(wireArgs, NO_ARGUMENTS_PARAMETER) &&
+        wireArgs[NO_ARGUMENTS_PARAMETER] === true);
+    }
     return { value, call: {
       type: "function_call",
       id: syntheticId("fc"),
       call_id: syntheticId("call"),
       name: call.function.name,
-      arguments: args,
+      arguments: noArguments ? "{}" : args,
       status: "completed",
     } };
   }
@@ -572,11 +616,12 @@ function projectTerminalCall(call, value, { toolCodec, requireToolCall }) {
 
 export function transformOllamaChatJson(buffer, {
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
-  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration,
+  toolCodec, noArgumentTools, requireToolCall = false, onProjectedResponse, onGenerationDuration,
 } = {}) {
   responseAssert(Buffer.isBuffer(buffer) && buffer.length <= maxBytes);
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
-  const { value, call } = readChunk(decode(new TextDecoder("utf-8", { fatal: true }), buffer), state.wireModel, toolCodec);
+  const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
+  const { value, call } = readChunk(source, state.wireModel, toolCodec, noArgumentTools);
   responseAssert(value.done);
   const publicCall = projectTerminalCall(call, value, { toolCodec, requireToolCall });
   const status = terminalStatus(value);
@@ -589,7 +634,7 @@ export function transformOllamaChatJson(buffer, {
 /** Ollama emits NDJSON; produce the Responses lifecycle upon clean EOF. */
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
-  toolCodec, requireToolCall = false, onProjectedResponse, onGenerationDuration, onProgressSample,
+  toolCodec, noArgumentTools, requireToolCall = false, onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -638,7 +683,7 @@ export function createOllamaChatSseTransformer({
     responseAssert(Buffer.byteLength(line) <= MAX_NDJSON_LINE_BYTES);
     if (/^[ \t\r]*$/u.test(line)) return;
     responseAssert(terminal === undefined);
-    const { value, call } = readChunk(line, state.wireModel, toolCodec);
+    const { value, call } = readChunk(line, state.wireModel, toolCodec, noArgumentTools);
     if (call) {
       assertSingleToolCall(toolCall === undefined);
       toolCall = call;

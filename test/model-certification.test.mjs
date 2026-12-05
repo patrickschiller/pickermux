@@ -137,6 +137,30 @@ test("revised LM Studio probes invalidate old fingerprints without changing othe
   assert.equal(MODEL_CERTIFICATION_CONTRACT_VERSION, 1);
 });
 
+test("the new Ollama argumentless tool transport requires a new certification", async (t) => {
+  const { storePath } = await fixture(t);
+  const model = subject({
+    providerId: "ollama",
+    providerKind: "ollama-chat",
+    baseUrl: "http://127.0.0.1:11434",
+    publicModelId: "ollama/tool-example:latest",
+    upstreamModelId: "tool-example:latest",
+    capabilities: {
+      ollamaToolProtocol: "pickermux-ollama-chat-tools-v1",
+      ollamaModelDigest: `sha256:${"a".repeat(64)}`,
+      ollamaVersion: "0.40.18",
+    },
+  });
+  await recordPassedCertification(storePath, model, allGates());
+  const store = await readCertificationStore(storePath);
+  assert.equal(evaluateModelCertification(store, model).status, "valid");
+  store.receipts[model.publicModelId].fingerprint = `sha256:${createHash("sha256")
+    .update("model-bridge-certification-v1\0ollama-chat-certification-probes-v1\0")
+    .update(JSON.stringify(createCertificationSubject(model)))
+    .digest("hex")}`;
+  assert.equal(evaluateModelCertification(store, model).status, "stale");
+});
+
 test("old LM Studio receipts remain readable and recover transactionally under the revised probes", async (t) => {
   const { storePath } = await fixture(t);
   const model = subject();
