@@ -17,6 +17,13 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Let long Codex tasks on Direct-certified Ollama models continue after V2
+  context compaction. PickerMux requests a bounded local summary without
+  tools and accepts the authenticated checkpoint on its original route.
+  Existing matching Direct certifications remain valid.
+
 ## [0.53.0] - 2026-12-05
 
 ### Fixed

@@ -217,14 +217,30 @@ Direct mode supplies the function schemas available to Codex for the task.
 Codex receives at most one tool call per response. If Ollama sends several
 optional calls, PickerMux validates the entire response before passing on
 the first call. The model must request any subsequent tool after it receives
-the first result. Codex
-controls execution, sandbox rules, and approvals. Deferred Tool Search
-and context compaction are outside this Ollama mode.
+the first result. Codex controls execution, sandbox rules, and approvals.
+Deferred Tool Search stays outside this Ollama mode.
 [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling),
 [PickerMux certification](TECHNICAL_GUIDE.md#tool-certification).
 
 Use [Local provider presets](#local-provider-presets) for menu setup. Use the
 example below for a custom or multi-provider configuration.
+
+### Ollama context compaction
+
+When Codex asks to compact a long chat with a Direct-certified Ollama model,
+PickerMux sends one bounded summary request to the same pinned local model.
+The supported Codex V2 request carries replayed text and validated tool
+history as data. The summary request has no tool definitions or execution
+authority. A complete, nonempty summary becomes an authenticated, encrypted
+checkpoint that Codex can replay on the same PickerMux installation and model
+configuration. If the summary fails, Codex retains the previous history.
+
+Existing matching Direct receipts can be reused. Tool certification and
+context compaction test different operations. Summaries can omit details
+even when the request succeeds. Compaction requires the supported V2 request
+format and a matching Direct receipt. Chats with checkpoints from other
+models need a fresh handoff or the original model and configuration.
+[Compaction errors](TROUBLESHOOTING.md#an-ollama-chat-fails-during-context-compaction).
 
 ### Custom Ollama configuration
 
