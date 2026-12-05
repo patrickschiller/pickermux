@@ -18,8 +18,14 @@ const MAX_ARGUMENT_DEPTH = 128;
 const MAX_ARGUMENT_NODES = 10_000;
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
 const NO_ARGUMENTS_PARAMETER = "pickermux_no_arguments";
+const TOOL_CALL_DIAGNOSTICS = new Set([
+  "OLLAMA_TOOL_FRAME", "OLLAMA_TOOL_ENVELOPE", "OLLAMA_TOOL_INDEX",
+  "OLLAMA_TOOL_ARGUMENTS", "OLLAMA_TOOL_ARGUMENT_LIMIT", "OLLAMA_TOOL_MARKER",
+]);
 const SERIAL_TOOL_INSTRUCTIONS = "If you need a tool, make at most one complete tool call in each response. " +
-  "Wait for its result before making another call. Answer when you have enough context.";
+  "For a multi-step task, choose only the next action, even if other actions could run independently. " +
+  "End the response immediately after that call. Wait for its result before making another call. " +
+  "Answer when you have enough context.";
 const REQUEST_KEYS = [
   "model", "input", "instructions", "stream", "max_output_tokens", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls", "store", "include", "metadata",
@@ -100,10 +106,21 @@ function ollamaResponseError(code, message) {
   return error;
 }
 
-function toolCallAssert(condition) {
-  if (!condition) {
-    throw ollamaResponseError("OLLAMA_TOOL_CALL_INVALID", "Ollama returned an invalid function call");
+class OllamaToolCallValidationError extends ResponseTransformError {
+  constructor(diagnostic) {
+    super("Ollama returned an invalid function call");
+    this.code = "OLLAMA_TOOL_CALL_INVALID";
+    this.diagnostic = TOOL_CALL_DIAGNOSTICS.has(diagnostic) ? diagnostic : undefined;
   }
+}
+
+export function ollamaToolCallDiagnostic(error) {
+  return error instanceof OllamaToolCallValidationError && TOOL_CALL_DIAGNOSTICS.has(error.diagnostic)
+    ? error.diagnostic : undefined;
+}
+
+function toolCallAssert(condition, diagnostic) {
+  if (!condition) throw new OllamaToolCallValidationError(diagnostic);
 }
 
 function assertSingleToolCall(condition) {
@@ -414,7 +431,7 @@ function parseOllamaJson(source, allowToolCalls) {
       maxDepth: allowToolCalls ? MAX_ARGUMENT_DEPTH + 5 : 2,
       maxNodes: allowToolCalls ? MAX_ARGUMENT_NODES + 32 : RESPONSE_KEYS.length + 5,
       assert(condition, frames) {
-        if (!condition && inToolCalls(frames)) toolCallAssert(false);
+        if (!condition && inToolCalls(frames)) toolCallAssert(false, "OLLAMA_TOOL_FRAME");
         responseAssert(condition);
       },
       containerCheck(token, index, frames) {
@@ -444,7 +461,7 @@ function parseOllamaJson(source, allowToolCalls) {
   }
 }
 
-function readChunk(source, wireModel, toolCodec, noArgumentTools) {
+function readChunk(source, wireModel, toolCodec, noArgumentTools, hasPreviousToolCall = false) {
   const allowToolCalls = isPinnedWireModel(wireModel) && toolCodec?.allowedWireNames instanceof Set &&
     toolCodec.allowedWireNames.size > 0 && toolCodec.maxAuthorizedCalls >= 1;
   const value = parseOllamaJson(source, allowToolCalls);
@@ -461,25 +478,42 @@ function readChunk(source, wireModel, toolCodec, noArgumentTools) {
     (value.message.thinking === undefined || typeof value.message.thinking === "string"));
   if (value.message.tool_calls !== undefined) {
     responseAssert(allowToolCalls);
-    toolCallAssert(Array.isArray(value.message.tool_calls) && value.message.tool_calls.length > 0);
+    toolCallAssert(
+      Array.isArray(value.message.tool_calls) && value.message.tool_calls.length > 0,
+      "OLLAMA_TOOL_ENVELOPE",
+    );
     assertSingleToolCall(value.message.tool_calls.length === 1);
     const call = value.message.tool_calls[0];
-    toolCallAssert(onlyKeys(call, ["id", "function"]) &&
+    toolCallAssert(
+      onlyKeys(call, ["id", "function"]) &&
       (call.id === undefined || (validName(call.id) && call.id.length <= 256)) &&
-      onlyKeys(call.function, ["index", "name", "arguments"]) && call.function.index === 0 &&
-      toolName(call.function.name));
+      onlyKeys(call.function, ["index", "name", "arguments"]) &&
+      toolName(call.function.name),
+      "OLLAMA_TOOL_ENVELOPE",
+    );
+    // Ollama numbers calls across frames. A nonzero index can describe a later
+    // call, which must still pass validation before it can be classified.
+    const index = call.function.index;
+    toolCallAssert(
+      Number.isSafeInteger(index) && index >= 0 && (hasPreviousToolCall || index === 0),
+      "OLLAMA_TOOL_INDEX",
+    );
     if (!toolCodec.allowedWireNames.has(call.function.name) || toolCodec.historyOnlyWireNames?.has(call.function.name)) {
       throw ollamaResponseError("OLLAMA_TOOL_CALL_NOT_ADVERTISED", "Ollama called a function outside the current inventory");
     }
     const wireArgs = call.function.arguments;
-    validateArguments(wireArgs, toolCallAssert);
+    validateArguments(wireArgs, (condition) => toolCallAssert(condition, "OLLAMA_TOOL_ARGUMENTS"));
     const args = JSON.stringify(wireArgs);
-    toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES);
+    toolCallAssert(Buffer.byteLength(args) <= MAX_ARGUMENT_BYTES, "OLLAMA_TOOL_ARGUMENT_LIMIT");
     const noArguments = noArgumentTools?.has(call.function.name);
     if (noArguments) {
-      toolCallAssert(Object.keys(wireArgs).length === 1 && Object.hasOwn(wireArgs, NO_ARGUMENTS_PARAMETER) &&
-        wireArgs[NO_ARGUMENTS_PARAMETER] === true);
+      toolCallAssert(
+        Object.keys(wireArgs).length === 1 && Object.hasOwn(wireArgs, NO_ARGUMENTS_PARAMETER) &&
+        wireArgs[NO_ARGUMENTS_PARAMETER] === true,
+        "OLLAMA_TOOL_MARKER",
+      );
     }
+    assertSingleToolCall(!hasPreviousToolCall);
     return { value, call: {
       type: "function_call",
       id: syntheticId("fc"),
@@ -683,11 +717,8 @@ export function createOllamaChatSseTransformer({
     responseAssert(Buffer.byteLength(line) <= MAX_NDJSON_LINE_BYTES);
     if (/^[ \t\r]*$/u.test(line)) return;
     responseAssert(terminal === undefined);
-    const { value, call } = readChunk(line, state.wireModel, toolCodec, noArgumentTools);
-    if (call) {
-      assertSingleToolCall(toolCall === undefined);
-      toolCall = call;
-    }
+    const { value, call } = readChunk(line, state.wireModel, toolCodec, noArgumentTools, toolCall !== undefined);
+    if (call) toolCall = call;
     thinkingReported ||= Boolean(value.message.thinking);
     if (value.done) {
       // Do not publish executable calls or terminal text, status and usage

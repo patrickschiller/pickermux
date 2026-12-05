@@ -17,6 +17,15 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Report multiple Ollama tool calls consistently when they arrive in separate
+  stream chunks. PickerMux rejects the response before issuing a tool call.
+- Ask Ollama to end its response after the next tool call in a multi-step
+  task. Report fixed diagnostic markers for invalid tool calls.
+- Explain how to resume when a chat carries an encrypted checkpoint from
+  another model and the user switches to Ollama.
+
 ## [0.52.2] - 2026-12-05
 
 ### Changed

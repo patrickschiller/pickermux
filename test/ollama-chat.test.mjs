@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createOllamaChatRequest,
   createOllamaChatSseTransformer,
+  ollamaToolCallDiagnostic,
   prepareOllamaChatRequest,
   transformOllamaChatJson,
 } from "../src/ollama-chat.mjs";
@@ -233,6 +234,8 @@ test("Ollama projects normalized functions and choice only into the authorized t
   const guidance = advertised.messages[0];
   assert.equal(guidance.role, "system");
   assert.match(guidance.content, /at most one complete tool call in each response/u);
+  assert.match(guidance.content, /choose only the next action/u);
+  assert.match(guidance.content, /End the response immediately after that call/u);
   assert.match(guidance.content, /Wait for its result before making another call/u);
   assert.match(guidance.content, /Answer when you have enough context/u);
   assert.deepEqual(advertised.messages.slice(1), [{ role: "user", content: body.input }]);
@@ -375,9 +378,13 @@ test("Ollama strips the exact native argument marker from JSON and streamed publ
     const invalidFrame = toolsRecord(completed(""), [nativeCall(wireName, invalid)]);
     assert.throws(() => transformOllamaChatJson(line(invalidFrame), options), {
       code: "OLLAMA_TOOL_CALL_INVALID",
+      diagnostic: "OLLAMA_TOOL_MARKER",
     });
     const invalidStream = createOllamaChatSseTransformer(options);
-    assert.throws(() => invalidStream.push(line(invalidFrame)), { code: "OLLAMA_TOOL_CALL_INVALID" });
+    assert.throws(() => invalidStream.push(line(invalidFrame)), {
+      code: "OLLAMA_TOOL_CALL_INVALID",
+      diagnostic: "OLLAMA_TOOL_MARKER",
+    });
     assert.equal(invalidStream.hasTerminalEvent(), false);
   }
 
@@ -787,31 +794,35 @@ test("Ollama rejects unauthorized, partial, ambiguous and oversized function out
     requireToolCall: true, onProjectedResponse: (...data) => reports.push(data),
   };
   const good = toolsRecord(completed(""), [nativeCall()]);
+  const numberedCall = { function: { ...nativeCall().function, index: 1 } };
+  const numberedCallFrame = line(toolsRecord(record(""), [numberedCall]));
   const argsSource = JSON.stringify(good);
   const duplicateArgument = argsSource.replace('"number":7', '"number":7,"num\\u0062er":8');
-  const privateFailure = (code) => (error) => {
+  const privateFailure = (code, diagnostic) => (error) => {
     assert.equal(error.statusCode, 502);
     assert.equal(error.code, code);
+    assert.equal(ollamaToolCallDiagnostic(error), diagnostic);
     assert.equal(error.cause, undefined);
     assert.doesNotMatch(error.message, /private/u);
     return true;
   };
-  for (const [input, code] of [
+  for (const [input, code, diagnostic] of [
     [line(completed("")), "UPSTREAM_RESPONSE_ERROR"],
     [line({ ...good, remote_host: "private-unexpected" }), "UPSTREAM_RESPONSE_ERROR"],
     [line({ ...completed(""), model: wireModel }), "OLLAMA_REQUIRED_TOOL_NOT_CALLED"],
     [line({ ...good, done_reason: "length" }), "OLLAMA_TOOL_CALL_TRUNCATED"],
     [line(toolsRecord(completed(""), [nativeCall("private-unknown")])), "OLLAMA_TOOL_CALL_NOT_ADVERTISED"],
-    [line(toolsRecord(completed(""), [nativeCall(), nativeCall()])), "OLLAMA_MULTIPLE_TOOL_CALLS"],
-    [line(toolsRecord(completed(""), { function: nativeCall().function })), "OLLAMA_TOOL_CALL_INVALID"],
-    [line(toolsRecord(completed(""), [])), "OLLAMA_TOOL_CALL_INVALID"],
-    [line(toolsRecord(completed(""), [nativeCall(functionTool.name, ["private-argument"])])), "OLLAMA_TOOL_CALL_INVALID"],
+    [line(toolsRecord(completed(""), [nativeCall(), numberedCall])), "OLLAMA_MULTIPLE_TOOL_CALLS"],
+    [line(toolsRecord(completed(""), { function: nativeCall().function })), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ENVELOPE"],
+    [line(toolsRecord(completed(""), [])), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ENVELOPE"],
+    [line(toolsRecord(completed(""), [nativeCall(functionTool.name, ["private-argument"])])),
+      "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ARGUMENTS"],
     [line(toolsRecord(completed(""), [nativeCall(functionTool.name, { x: "a".repeat(64 * 1024) })])),
-      "OLLAMA_TOOL_CALL_INVALID"],
-    [line(toolsRecord(completed(""), [{ function: { ...nativeCall().function, index: 1 } }])), "OLLAMA_TOOL_CALL_INVALID"],
-    [Buffer.from(`${duplicateArgument}\n`), "OLLAMA_TOOL_CALL_INVALID"],
+      "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_ARGUMENT_LIMIT"],
+    [line(toolsRecord(completed(""), [numberedCall])), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_INDEX"],
+    [Buffer.from(`${duplicateArgument}\n`), "OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_FRAME"],
   ]) {
-    assert.throws(() => transformOllamaChatJson(input, options), privateFailure(code));
+    assert.throws(() => transformOllamaChatJson(input, options), privateFailure(code, diagnostic));
   }
   const noTools = normalizeTools({ input: "Explain it", tools: [functionTool], tool_choice: "none" });
   assert.throws(() => transformOllamaChatJson(line(good), {
@@ -820,9 +831,13 @@ test("Ollama rejects unauthorized, partial, ambiguous and oversized function out
   assert.throws(() => transformOllamaChatJson(line(good), {
     ...options, toolCodec: { ...toolCodec, historyOnlyWireNames: new Set([functionTool.name]) },
   }), privateFailure("OLLAMA_TOOL_CALL_NOT_ADVERTISED"));
+  const invalidFirst = createOllamaChatSseTransformer(options);
+  assert.throws(() => invalidFirst.push(numberedCallFrame), privateFailure("OLLAMA_TOOL_CALL_INVALID", "OLLAMA_TOOL_INDEX"));
+  assert.equal(invalidFirst.hasTerminalEvent(), false);
   for (const [tail, code] of [
     [[], "OLLAMA_STREAM_INCOMPLETE"],
     [[line(good)], "OLLAMA_MULTIPLE_TOOL_CALLS"],
+    [[numberedCallFrame], "OLLAMA_MULTIPLE_TOOL_CALLS"],
     [[line({ ...completed(""), model: wireModel, done_reason: "length" })], "OLLAMA_TOOL_CALL_TRUNCATED"],
     [[
       line({ ...completed(""), model: wireModel }),
@@ -839,6 +854,8 @@ test("Ollama rejects unauthorized, partial, ambiguous and oversized function out
     assert.equal(stream.hasTerminalEvent(), false);
   }
   assert.deepEqual(reports, []);
+  const untrustedError = { code: "OLLAMA_TOOL_CALL_INVALID", diagnostic: "OLLAMA_TOOL_INDEX" };
+  assert.equal(ollamaToolCallDiagnostic(untrustedError), undefined);
 });
 
 test("Ollama rejects wrong-model, remote, tool, malformed and duplicate response fields", () => {

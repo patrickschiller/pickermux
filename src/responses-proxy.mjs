@@ -47,6 +47,7 @@ import {
 } from "./mlx-chat.mjs";
 import {
   createOllamaChatSseTransformer,
+  ollamaToolCallDiagnostic,
   omitOllamaCompanionPageContext,
   prepareOllamaChatRequest,
   transformOllamaChatJson,
@@ -302,6 +303,7 @@ const PUBLIC_ERROR_CODES = new Set([
   "MODEL_CERTIFICATION_PENDING",
   "MODEL_NOT_CERTIFIED",
   "NOT_FOUND",
+  "OLLAMA_COMPACTED_HISTORY_UNSUPPORTED",
   "OLLAMA_GENERATION_FAILED",
   "OLLAMA_MULTIPLE_TOOL_CALLS",
   "OLLAMA_REQUEST_UNSUPPORTED",
@@ -1360,6 +1362,7 @@ function publicProxyError(error) {
     SEARCH_MODEL_UNAVAILABLE: "The configured native web search model is unavailable",
     SEARCH_SERVICE_ERROR: "The native web search service could not complete the request",
     NOT_FOUND: "Endpoint not found",
+    OLLAMA_COMPACTED_HISTORY_UNSUPPORTED: "Ollama cannot continue this compacted chat. Start a new chat with Ollama or continue with the model that created the compacted history",
     OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
     OLLAMA_MULTIPLE_TOOL_CALLS: "Ollama attempted multiple tool calls in one response. Retry with one tool call at a time",
     OLLAMA_REQUEST_UNSUPPORTED: "PickerMux could not translate this request to Ollama's supported chat format",
@@ -1380,7 +1383,7 @@ function publicProxyError(error) {
     UNSUPPORTED_TOOL_CHOICE: "The selected tool choice is not supported by this model",
   };
   // Never derive wire text from upstream errors, causes or response contents.
-  const diagnostic = nativeReviewDiagnostic(error);
+  const diagnostic = nativeReviewDiagnostic(error) ?? ollamaToolCallDiagnostic(error);
   return {
     code,
     message: (clientMessages[code] ?? "The model bridge could not complete the request") +
@@ -2067,6 +2070,16 @@ export function createResponsesProxy({
         if (ollama && Object.hasOwn(decoded, "tools") && !Array.isArray(decoded.tools)) {
           throw new ResponsesProxyError("The request tools must be a JSON array", {
             statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
+          });
+        }
+        // An opaque checkpoint from another model cannot become Ollama chat
+        // history. Stop before contacting Ollama or discarding prior context.
+        if (ollama && Array.isArray(decoded.input) && decoded.input.some((item) =>
+          item?.type === "compaction" && typeof item.encrypted_content === "string" &&
+          item.encrypted_content.length > 0
+        )) {
+          throw new ResponsesProxyError("Ollama cannot continue opaque compacted history", {
+            statusCode: 400, code: "OLLAMA_COMPACTED_HISTORY_UNSUPPORTED",
           });
         }
         if (route.providerKind === "mlx-chat-completions" && (
