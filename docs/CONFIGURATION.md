@@ -192,20 +192,24 @@ Direct tools require PickerMux 0.51.0, Ollama 0.40.18 or newer, and an installed
 local model that reports tool calling and passes PickerMux’s live checks.
 Use Ollama 0.18.1 or newer for text chat.
 
-Keep Ollama running and fully quit Codex with **Command-Q**. Choose **More
-actions → Certify models…** in PickerMux to test eligible configured models.
+Keep Ollama running and fully quit Codex with **Command-Q**. Choose
+**Certify models…** directly in the PickerMux menu to test eligible models.
 To test just one, run `pickermux certify --model 'ollama/MODEL:TAG'` with its
 exact picker slug. After a pass, reopen Codex and select that model.
 
 Certification runs the full matrix at the model’s default reasoning effort.
-At every other effort offered in the picker, it checks a streamed tool call
-and verifies a follow-up that uses the tool result. All checks must pass
-before the model gains tools.
+The parameterless tool checks require an empty argument object in the response
+returned to Codex. Ollama receives a fixed compatibility field for these tools.
+At each other effort offered in the picker, PickerMux checks a streamed tool
+call and replays its validated assistant text, the call, and its result.
+The model must return the exact fresh value from the result. All checks must
+pass before the model gains tools.
 
 The receipt binds the model digest, endpoint, Ollama version, configured
 context and reasoning profile, and Codex client version. Repeat certification
 after any bound value changes. A failed or interrupted probe can leave the
 model in text-only mode or behind the recovery barrier until you retry.
+Run Ollama Direct certification again after upgrading the backend to 0.52.2.
 Setup and provider switching leave Ollama certification to this explicit
 action.
 

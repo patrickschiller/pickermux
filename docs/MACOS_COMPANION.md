@@ -60,7 +60,9 @@ installation and Codex state; it does not prove that the model server is
 reachable. After addressing the error, turn the switch on again to retry setup.
 
 The compact 320-point menu places integration state and general token usage
-before the full-width **Refresh picker** and **Open Codex** rows. External models
+before its full-width action rows. The menu shows **Refresh picker**,
+**Open Codex**, **Certify models…**, and **Repair after a Codex update…**
+directly when the current installation offers them. External models
 themselves appear in the Codex model picker; this menu labels providers and
 their usage rather than duplicating the model list. A single divider precedes
 the **Config…**, **Help…**, and **Quit** footer group, with no dividers between

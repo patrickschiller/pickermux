@@ -478,7 +478,7 @@ async function postSse({
   return events;
 }
 
-function namespaceTools() {
+function namespaceTools({ ollama }) {
   return [
     {
       type: "namespace",
@@ -489,7 +489,9 @@ function namespaceTools() {
           type: "function",
           name: "confirm",
           description: "Confirm the tool roundtrip",
-          parameters: {},
+          parameters: ollama
+            ? { type: "object", properties: {}, additionalProperties: false }
+            : {},
         },
       ],
     },
@@ -501,6 +503,11 @@ const DIRECT_FUNCTION_MARKER = "P3_FUNCTION_OK";
 const TOOL_PROBE_MAX_OUTPUT_TOKENS = 2_048;
 const TOOL_RESULT_INSTRUCTIONS =
   "After the requested function call completes, reply with exactly the tool result text and nothing else.";
+const OLLAMA_NAMESPACE_PROMPT =
+  "Call the only available function exactly once using the exact name and " +
+  "arguments shown in its schema. Make a native tool call.";
+const OLLAMA_NAMESPACE_REPLAY_PROMPT =
+  `${OLLAMA_NAMESPACE_PROMPT} After receiving its result, copy the result text verbatim as your entire final answer.`;
 
 function requiresLmStudioReasoning(model) {
   const options = model.capabilities?.reasoningOptions;
@@ -544,6 +551,18 @@ function assertMarker(payload, marker, label, expectedDescription = marker) {
   const invocations = responseOutput(payload).filter(isToolInvocationItem);
   if (outputText(payload).trim() !== marker || invocations.length !== 0) {
     throw new Error(`${label} did not return ${expectedDescription}`);
+  }
+}
+
+function assertToolReplayContent(output, label, { allowReasoning, terminalCall }) {
+  const valid = output.every((item) => {
+    if (!isPlainObject(item)) return false;
+    if (item.type === "message") return item.role === "assistant";
+    return item.type === "function_call" || (allowReasoning && item.type === "reasoning");
+  });
+  if (!valid || (terminalCall && output.at(-1) !== terminalCall)) {
+    // Provider output may re-enter history only as assistant-owned items.
+    throw new Error(`${label} returned unsupported replay content`);
   }
 }
 
@@ -883,7 +902,10 @@ async function probeNamespaceStream({ transport, body, label }) {
   const { doneCall, terminalCall } = assertSingleSseFunctionCall(events, label);
   assertNamespaceCall(doneCall, label);
   if (terminalCall) assertNamespaceCall(terminalCall, `${label} terminal`);
-  return terminalCall;
+  return {
+    call: terminalCall,
+    output: responseOutput(completedSseResponse(events)),
+  };
 }
 
 /**
@@ -995,15 +1017,10 @@ export async function runModelCertification({
   });
   const directCall = onlyFunctionCall(directResponse, "Direct function probe");
   assertDirectFunctionCall(directCall, "Direct function probe");
-  if (resultBoundReplay && responseOutput(directResponse).some((item) =>
-    !isPlainObject(item) ||
-    (item.type === "message"
-      ? item.role !== "assistant"
-      : item.type !== "function_call" && (item.type !== "reasoning" || ollama)),
-  )) {
-    // Provider output may re-enter history only as assistant-owned items.
-    // Never let an output message become a system instruction on replay.
-    throw new Error("Direct function probe returned unsupported replay content");
+  if (resultBoundReplay) {
+    assertToolReplayContent(responseOutput(directResponse), "Direct function probe", {
+      allowReasoning: !ollama,
+    });
   }
   if (typeof directResponse.id !== "string" || !directResponse.id) {
     throw new Error("Direct function probe returned no response id");
@@ -1025,8 +1042,8 @@ export async function runModelCertification({
   });
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "parameterless" });
-  const namespaceToolset = namespaceTools();
-  const namespacePrompt = "Call the parameterless confirm tool now.";
+  const namespaceToolset = namespaceTools({ ollama });
+  const namespacePrompt = ollama ? OLLAMA_NAMESPACE_PROMPT : "Call the parameterless confirm tool now.";
   const namespaceResponse = await postJson({
     baseUrl,
     fetchImpl,
@@ -1049,7 +1066,7 @@ export async function runModelCertification({
   assertNamespaceCall(namespaceCall, "Parameterless namespace JSON probe");
 
   emitCertificationProgress(onProgress, { phase: "probe", probe: "namespaceStream" });
-  const namespaceStreamCall = await probeNamespaceStream({
+  const namespaceStream = await probeNamespaceStream({
     transport,
     label: "Namespace stream probe",
     body: {
@@ -1061,7 +1078,7 @@ export async function runModelCertification({
       parallel_tool_calls: false,
     },
   });
-  if (ollama && !namespaceStreamCall) {
+  if (ollama && !namespaceStream.call) {
     throw new Error("Ollama namespace stream probe returned no terminal tool-call evidence");
   }
 
@@ -1109,23 +1126,25 @@ export async function runModelCertification({
     });
     const label = `Ollama ${effort} reasoning`;
     const body = { ...common, reasoning: { effort }, max_output_tokens: toolProbeMaxOutputTokens, tools: namespaceToolset };
-    const call = await probeNamespaceStream({
+    const streamLabel = `${label} namespace stream probe`;
+    const { call, output } = await probeNamespaceStream({
       transport,
-      label: `${label} namespace stream probe`,
+      label: streamLabel,
       body: {
         ...body,
         instructions: TOOL_RESULT_INSTRUCTIONS,
-        input: namespacePrompt,
+        input: OLLAMA_NAMESPACE_REPLAY_PROMPT,
         tool_choice: "required",
         parallel_tool_calls: false,
       },
     });
-    if (!call) throw new Error(`${label} namespace stream probe returned no terminal tool-call evidence`);
+    if (!call) throw new Error(`${streamLabel} returned no terminal tool-call evidence`);
+    assertToolReplayContent(output, streamLabel, { allowReasoning: false, terminalCall: call });
     await probeToolResult({
       transport,
       body,
       label: `${label} tool-result probe`,
-      replay: [{ type: "message", role: "user", content: namespacePrompt }, call],
+      replay: [{ type: "message", role: "user", content: OLLAMA_NAMESPACE_REPLAY_PROMPT }, ...output],
       callId: call.call_id,
       resultBound: true,
     });

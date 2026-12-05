@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createOllamaChatRequest,
   createOllamaChatSseTransformer,
+  prepareOllamaChatRequest,
   transformOllamaChatJson,
 } from "../src/ollama-chat.mjs";
 import { normalizeLmStudioToolRequest } from "../src/tool-normalization.mjs";
@@ -23,6 +24,13 @@ const functionTool = {
     type: "object", properties: { number: { type: "integer" } }, required: ["number"], additionalProperties: false,
   },
 };
+const parameterlessTool = {
+  type: "function",
+  name: "confirm",
+  description: "Confirm the current operation.",
+  parameters: { type: "object", properties: {}, additionalProperties: false },
+};
+const parameterlessMarker = { pickermux_no_arguments: true };
 
 function record(content, fields = {}) {
   return {
@@ -285,6 +293,128 @@ test("Ollama accepts a large reviewed function inventory within its byte limit",
       () => createOllamaChatRequest({ ...body, tools: [...tools, invalidTool] }, toolsRoute, { allowTools: true }),
       { statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED" },
     );
+  }
+});
+
+test("Ollama gives exactly closed parameterless functions a required native marker", () => {
+  const openTool = {
+    ...parameterlessTool,
+    name: "open_tool",
+    parameters: { type: "object", properties: {} },
+  };
+  const body = { input: "Confirm it.", tools: [parameterlessTool, openTool, functionTool] };
+  const { encoded, noArgumentTools } = prepareOllamaChatRequest(body, toolsRoute, { allowTools: true });
+  assert.deepEqual(noArgumentTools, new Set([parameterlessTool.name]));
+  const projected = JSON.parse(encoded);
+  const [closed, open, parameterized] = projected.tools.map(({ function: tool }) => tool);
+  assert.equal(closed.name, parameterlessTool.name);
+  assert.equal(closed.parameters.type, "object");
+  assert.equal(closed.parameters.additionalProperties, false);
+  assert.deepEqual(closed.parameters.required, ["pickermux_no_arguments"]);
+  assert.deepEqual(Object.keys(closed.parameters.properties), ["pickermux_no_arguments"]);
+  const markerSchema = closed.parameters.properties.pickermux_no_arguments;
+  assert.equal(markerSchema.type, "boolean");
+  assert.deepEqual(markerSchema.enum, [true]);
+  assert.deepEqual(open, {
+    name: openTool.name, description: openTool.description, parameters: openTool.parameters,
+  });
+  assert.deepEqual(parameterized, {
+    name: functionTool.name, description: functionTool.description, parameters: functionTool.parameters,
+  });
+  const none = prepareOllamaChatRequest({
+    ...body, tool_choice: "none",
+  }, toolsRoute, { allowTools: true });
+  assert.equal(JSON.parse(none.encoded).tools, undefined);
+  assert.equal(none.noArgumentTools.size, 0);
+  assert.doesNotMatch(none.encoded.toString(), /pickermux_no_arguments/u);
+  const forcedRegularTool = prepareOllamaChatRequest({
+    ...body, tool_choice: { type: "function", name: functionTool.name },
+  }, toolsRoute, { allowTools: true });
+  assert.equal(forcedRegularTool.noArgumentTools.size, 0);
+  assert.deepEqual(JSON.parse(forcedRegularTool.encoded).tools.map(({ function: tool }) => tool), [parameterized]);
+  const normalTool = normalizeTools({ input: "Use the open tool.", tools: [openTool] });
+  const normalPreparation = prepareOllamaChatRequest(normalTool.normalized, toolsRoute, {
+    allowTools: true, toolCodec: normalTool.toolCodec,
+  });
+  const native = toolsRecord(completed(""), [nativeCall(openTool.name, parameterlessMarker)]);
+  const publicResponse = JSON.parse(transformOllamaChatJson(line(native), {
+    ...modelResponse, ollamaWireModel: wireModel, toolCodec: normalTool.toolCodec,
+    noArgumentTools: normalPreparation.noArgumentTools,
+  }));
+  assert.deepEqual(JSON.parse(publicResponse.output[0].arguments), parameterlessMarker);
+});
+
+test("Ollama strips the exact native argument marker from JSON and streamed public calls", () => {
+  const tools = [{ type: "namespace", name: "mcp__reviewed", tools: [parameterlessTool] }];
+  const { normalized, toolCodec } = normalizeTools({ input: "Confirm it.", tools });
+  const wireName = normalized.tools[0].name;
+  const { noArgumentTools } = prepareOllamaChatRequest(normalized, toolsRoute, { allowTools: true, toolCodec });
+  assert.deepEqual(noArgumentTools, new Set([wireName]));
+  const options = { ...modelResponse, ollamaWireModel: wireModel, toolCodec, noArgumentTools };
+  const frame = toolsRecord(completed(""), [nativeCall(wireName, parameterlessMarker)]);
+  const nonstream = JSON.parse(transformOllamaChatJson(line(frame), options));
+  const stream = createOllamaChatSseTransformer(options);
+  assert.deepEqual(stream.push(line(frame)), []);
+  const events = decodeEvents(stream.finish());
+  const streamed = events.at(-1).response;
+  for (const response of [nonstream, streamed]) {
+    assert.equal(response.output.length, 1);
+    const [call] = response.output;
+    assert.equal(call.type, "function_call");
+    assert.equal(call.namespace, "mcp__reviewed");
+    assert.equal(call.name, parameterlessTool.name);
+    assert.equal(call.arguments, "{}");
+  }
+  assert.equal(events.find((event) => event.type === "response.function_call_arguments.delta").delta, "{}");
+  assert.doesNotMatch(JSON.stringify([nonstream, events]), /pickermux_no_arguments/u);
+
+  for (const invalid of [
+    {}, { pickermux_no_arguments: false }, { pickermux_no_arguments: "true" },
+    { pickermux_no_arguments: 1 }, { ...parameterlessMarker, extra: true },
+  ]) {
+    const invalidFrame = toolsRecord(completed(""), [nativeCall(wireName, invalid)]);
+    assert.throws(() => transformOllamaChatJson(line(invalidFrame), options), {
+      code: "OLLAMA_TOOL_CALL_INVALID",
+    });
+    const invalidStream = createOllamaChatSseTransformer(options);
+    assert.throws(() => invalidStream.push(line(invalidFrame)), { code: "OLLAMA_TOOL_CALL_INVALID" });
+    assert.equal(invalidStream.hasTerminalEvent(), false);
+  }
+
+  const none = normalizeTools({ input: "Reply in text.", tools, tool_choice: "none" });
+  const replayPreparation = prepareOllamaChatRequest(none.normalized, toolsRoute, {
+    allowTools: true, toolCodec: none.toolCodec,
+  });
+  const noCallAuthority = { ...options, toolCodec: none.toolCodec, noArgumentTools: replayPreparation.noArgumentTools };
+  assert.throws(() => transformOllamaChatJson(line(frame), noCallAuthority), {
+    code: "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
+  });
+  assert.throws(() => createOllamaChatSseTransformer(noCallAuthority).push(line(frame)), {
+    code: "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
+  });
+});
+
+test("Ollama rebuilds a native argument marker only from empty public replay arguments", () => {
+  const user = { type: "message", role: "user", content: "Confirm it." };
+  const call = {
+    type: "function_call", namespace: "mcp__reviewed", name: parameterlessTool.name,
+    call_id: "call_reviewed", arguments: "{}", status: "completed",
+  };
+  const result = { type: "function_call_output", call_id: call.call_id, output: "confirmed" };
+  const tools = [{ type: "namespace", name: call.namespace, tools: [parameterlessTool] }];
+  const replay = (argumentsText) => {
+    const { normalized, toolCodec } = normalizeTools({
+      input: [user, { ...call, arguments: argumentsText }, result], tools, tool_choice: "none",
+    });
+    return JSON.parse(createOllamaChatRequest(normalized, toolsRoute, { allowTools: true, toolCodec }));
+  };
+  const projected = replay(call.arguments);
+  assert.equal(projected.tools, undefined);
+  const [upstreamCall] = projected.messages[1].tool_calls;
+  assert.deepEqual(upstreamCall.function.arguments, parameterlessMarker);
+  assert.equal(projected.messages[2].tool_call_id, upstreamCall.id);
+  for (const invalid of [JSON.stringify(parameterlessMarker), '{"unapproved":true}']) {
+    assert.throws(() => replay(invalid), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
   }
 });
 

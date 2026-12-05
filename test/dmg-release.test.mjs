@@ -811,6 +811,17 @@ test("0.52.1 release notes describe the first public Ollama release and stream f
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.52.2 release notes cover direct menu actions and Ollama certification improvements", async (t) => {
+  const value = await fixture(t, "0.52.2");
+  const tag = "v0.52.2";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /Certify models….*Repair after a Codex update….*directly in the menu/u);
+  assert.match(body, /closed empty argument schema.*Codex still receives empty arguments.*validated assistant text, tool call, and result/u);
+  assert.match(body, /Update PickerMux.app and its installed backend.*certify Ollama models again/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

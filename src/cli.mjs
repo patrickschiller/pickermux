@@ -278,7 +278,8 @@ GPT-Live WebRTC bootstrap uses the native ChatGPT service; delegated tasks retai
 their selected model. Voice audio and startup context go to OpenAI. This requires
 account voice availability and a compatible Codex client; unknown schemas fail closed.
 Setup and install automatically certify eligible providers without a valid receipt.
-Ollama certification runs only when explicitly requested.
+Ollama certification runs only when explicitly requested and checks tool calls
+and their results at every reasoning level offered for the model.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
 Native Guardian reviews can consume authenticated compacted LM Studio context.
 Completed review streams retain known native metadata and timing events.

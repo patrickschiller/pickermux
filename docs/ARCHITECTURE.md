@@ -97,7 +97,11 @@ Codex. When a live certified request includes tools, PickerMux instructs
 the model to emit at most one call and wait for its result. The adapter
 validates that limit on every Ollama response. A task can request more
 tools across successive model responses. Codex runs tools and owns approval.
-Ollama’s Direct mode covers function tools and matching tool results.
+Ollama’s Direct mode covers function tools and matching tool results. For an
+explicitly closed empty argument schema, the adapter advertises one fixed
+boolean field to Ollama. Only that exact value decodes to an empty argument
+object for Codex. Replay encodes the same field only from a validated empty
+argument object.
 [Ollama tool calling](https://docs.ollama.com/capabilities/tool-calling).
 
 When `/api/show` advertises usable thinking controls, PickerMux publishes
@@ -806,6 +810,14 @@ eight required gates:
 - `namespaceStream`;
 - `toolResult`;
 - `longContext`.
+
+Ollama's parameterless probes supply a closed empty-object schema and verify
+that the adapter returns zero arguments. At each additional reasoning effort,
+PickerMux replays the terminal streamed call with its validated visible
+assistant text and matching tool result. Each continuation must return the
+exact fresh marker from its tool result without requesting another call.
+The new wire format changes the Ollama fingerprint domain and requires a
+fresh certification. The receipt store retains its existing schema.
 
 LM Studio's tool-result gate replays the complete validated conversation,
 including reasoning and the matching function result, as Codex does. The
