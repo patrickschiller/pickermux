@@ -603,9 +603,16 @@ test("Ollama certification measures every discovered effort using a distinct res
   });
   const alternatives = ["none", "low", "xhigh"];
   const responses = successfulP3Responses();
+  const assistantMessage = {
+    id: "msg-namespace-fixture", type: "message", status: "completed", role: "assistant",
+    content: [{ type: "output_text", text: "Calling the available function." }],
+  };
   for (const effort of alternatives) {
     const call = namespaceCallFixture({ call_id: `call-${effort}` });
-    responses.push(sseResponse([namespaceDoneEvent(call), completedEvent({ status: "completed", output: [call] })]), undefined);
+    responses.push(sseResponse([
+      namespaceDoneEvent(call),
+      completedEvent({ status: "completed", output: [assistantMessage, call] }),
+    ]), undefined);
   }
   const harness = resultReplayProbeHarness({ responses });
   const progress = [];
@@ -628,6 +635,12 @@ test("Ollama certification measures every discovered effort using a distinct res
   assert.equal(JSON.stringify(direct).includes(output.output), false);
   assert.equal(Object.hasOwn(result, "previous_response_id"), false);
   assert.equal(result.tool_choice, "none");
+  for (const probe of harness.requests.slice(4, 6)) {
+    assert.deepEqual(probe.tools[0].tools[0].parameters, {
+      type: "object", properties: {}, additionalProperties: false,
+    });
+    assert.match(probe.input, /no arguments/iu);
+  }
   const markers = new Set([output.output]);
   for (const [index, effort] of alternatives.entries()) {
     const [request, followUp] = harness.requests.slice(7 + index * 2, 9 + index * 2);
@@ -635,11 +648,14 @@ test("Ollama certification measures every discovered effort using a distinct res
     assert.equal(followUp.reasoning.effort, effort);
     assert.equal(request.stream, true);
     assert.equal(request.tool_choice, "required");
-    assert.equal(request.tools[0].type, "namespace");
+    assert.deepEqual(request.tools, harness.requests[4].tools);
+    assert.match(request.input, /no arguments/iu);
+    assert.match(request.input, /verbatim/iu);
     assert.equal(followUp.tool_choice, "none");
     assert.equal(Object.hasOwn(followUp, "previous_response_id"), false);
-    const [user, call, result] = followUp.input;
+    const [user, message, call, result] = followUp.input;
     assert.deepEqual(user, { type: "message", role: "user", content: request.input });
+    assert.deepEqual(message, assistantMessage);
     assert.deepEqual(call, namespaceCallFixture({ call_id: `call-${effort}` }));
     assert.equal(result.type, "function_call_output");
     assert.equal(result.call_id, call.call_id);
@@ -702,6 +718,33 @@ test("Ollama alternative efforts must supply terminal call evidence and consume 
         ? /Ollama none reasoning tool-result probe did not return the expected tool-result marker/u
         : /Ollama none reasoning namespace stream probe returned no terminal tool-call evidence/u);
       assert.equal(harness.requests.length, terminalEvidence ? 9 : 8);
+    });
+  }
+});
+
+test("Ollama alternative efforts reject unsafe terminal replay content", async (t) => {
+  const call = namespaceCallFixture();
+  for (const [label, output] of [
+    ["developer message", [{ type: "message", role: "developer", content: "replay-canary" }, call]],
+    ["reasoning item", [{ type: "reasoning", summary: [{ type: "summary_text", text: "replay-canary" }] }, call]],
+    ["message after call", [call, { type: "message", role: "assistant", content: "replay-canary" }]],
+  ]) {
+    await t.test(label, async () => {
+      const responses = successfulP3Responses();
+      responses.push(sseResponse([
+        namespaceDoneEvent(call),
+        completedEvent({ status: "completed", output }),
+      ]));
+      const harness = resultReplayProbeHarness({ responses });
+      await assert.rejects(runModelCertification({
+        baseUrl: "http://127.0.0.1:4210/c/test-capability/v1", model: reviewedOllama(),
+        certificationToken: CERTIFICATION_TOKEN, fetchImpl: harness.fetchImpl,
+      }), (error) => {
+        assert.match(error.message, /Ollama none reasoning.*returned unsupported replay content/u);
+        assert.doesNotMatch(error.message, /replay-canary/u);
+        return true;
+      });
+      assert.equal(harness.requests.length, 8);
     });
   }
 });

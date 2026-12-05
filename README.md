@@ -150,9 +150,10 @@ choose **Refresh picker**, then reopen Codex to load the updated catalog.
 
 Direct tools require Ollama 0.40.18 or newer and a tool-capable local model
 that passes PickerMux certification. Keep Ollama running, quit Codex, and
-choose **More actions → Certify models…**. Reopen Codex after certification
-and select the exact certified model. Codex controls tool execution and
-approvals.
+choose **Certify models…** directly in the PickerMux menu. Reopen Codex
+after certification and select the exact certified model. Certification checks tool calls and
+their results at every reasoning level offered for the model. Codex controls
+tool execution and approvals.
 
 PickerMux 0.52.1 asks Ollama for one tool call per response and instructs
 the model to wait for each result before requesting another. A rejected call

@@ -13,6 +13,11 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.52.2": [
+    "- See available actions such as **Certify models…** and **Repair after a Codex update…** directly in the menu bar panel.",
+    "- Clarify that Ollama's parameterless certification tool takes no arguments. Replay the validated assistant text, tool call, and result when checking each additional reasoning level.",
+    "- Update PickerMux.app and its installed backend. Fully quit Codex before certifying an affected model. Matching Direct receipts remain valid.",
+  ],
   "0.52.1": [
     "- Switch between LM Studio through `/v1` and local Ollama through native `/api/chat` in **Config → Local provider**. The Ollama CLI with `ollama serve` works by itself.",
     "- Select the reasoning controls reported by each Ollama model. Eligible models on Ollama 0.40.18 or newer can earn Direct tool access through **Certify models…**. Codex executes tools and owns approvals.",

@@ -807,6 +807,12 @@ eight required gates:
 - `toolResult`;
 - `longContext`.
 
+Ollama's parameterless probes supply a closed empty-object schema and ask
+for zero arguments. At each additional reasoning effort, PickerMux replays
+the terminal streamed call with its validated visible assistant text and
+matching tool result. Each continuation must return the exact fresh marker
+from its tool result without requesting another call.
+
 LM Studio's tool-result gate replays the complete validated conversation,
 including reasoning and the matching function result, as Codex does. The
 continuation rule is supplied before the function request; only a fresh random

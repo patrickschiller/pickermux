@@ -1138,13 +1138,15 @@ pending.
 Confirm the installed PickerMux backend is 0.51.0 or newer and the local
 server is Ollama 0.40.18 or newer. The installed model must report tool
 calling and pass Direct certification. Start that check explicitly from
-**More actions → Certify models…** or
+**Certify models…** in the PickerMux menu or
 `pickermux certify --model 'ollama/MODEL:TAG'`, then reopen Codex after a pass.
 
 An Ollama update, replacement model digest, or change to the certified
-settings requires a fresh check. Keep the local model available, fully quit
-Codex, and rerun certification. If a probe fails, use its fixed label and
-redacted error code when reporting it.
+settings requires a fresh check. Selecting a reasoning level in Codex applies
+to the chat. Certification checks every level offered for the model.
+If certification fails, keep the local model available, fully quit Codex, and
+use the single-model CLI command above to see the failed check. Use its fixed
+label and redacted error code when reporting it.
 [Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
 
 ## LM Studio certification returns only reasoning or the wrong answer

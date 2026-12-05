@@ -312,6 +312,26 @@ final class MenuViewportTests: XCTestCase {
     XCTAssertLessThan(host.fittingSize.height, 520)
   }
 
+  func testAvailableCertificationAndRepairEachAddOneDirectMenuRow() throws {
+    func menuHeight(actions: [String]) throws -> CGFloat {
+      let controller = CompanionController(pollingEnabled: false)
+      controller.snapshot = try menuSnapshot(actions: actions, desktopStatus: "stopped")
+      let host = NSHostingView(rootView: CompanionPanel(controller: controller))
+      settle(host)
+      return host.fittingSize.height
+    }
+
+    let heightWithoutActions = try menuHeight(actions: [])
+    let rowHeight = try menuHeight(actions: ["refresh"]) - heightWithoutActions
+    XCTAssertGreaterThan(rowHeight, 0)
+    for action in ["certify", "recover"] {
+      XCTAssertEqual(try menuHeight(actions: [action]), heightWithoutActions + rowHeight,
+        accuracy: 0.5, action)
+    }
+    XCTAssertEqual(try menuHeight(actions: ["certify", "recover"]), heightWithoutActions + 2 * rowHeight,
+      accuracy: 0.5)
+  }
+
   func testNativeOnlyCompactMenuAddsOneFixedConfigWarningWithoutDuplicatingHeading() throws {
     XCTAssertEqual(CompanionPresentation.menuPrimaryHeadings, [CompanionPresentation.integrationToggleTitle])
     let nativeController = CompanionController(pollingEnabled: false)

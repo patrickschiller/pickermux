@@ -17,6 +17,19 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.52.2] - 2026-12-05
+
+### Changed
+
+- Show available actions such as **Certify models…** and **Repair after a
+  Codex update…** directly in the menu bar panel.
+
+### Fixed
+
+- Clarify empty arguments in Ollama certification probes and preserve the
+  streamed assistant text when checking how each reasoning level uses its
+  tool result.
+
 ## [0.52.1] - 2026-11-30
 
 The first public release with local Ollama support includes the native
@@ -1337,7 +1350,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.52.1...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.52.2...HEAD
+[0.52.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.2
 [0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
 [0.41.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.2
 [0.41.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.41.1
