@@ -17,6 +17,8 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.53.1] - 2026-12-05
+
 ### Fixed
 
 - Let long Codex tasks on Direct-certified Ollama models continue after V2
@@ -1370,7 +1372,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.53.0...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.53.1...HEAD
+[0.53.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.1
 [0.53.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.0
 [0.52.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.2
 [0.52.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.1
