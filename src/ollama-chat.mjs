@@ -663,6 +663,20 @@ function projectTerminalCall(call, value, { toolCodec, requireToolCall }) {
   }
 }
 
+export function projectOllamaCompactionSummary(buffer, wireModel) {
+  responseAssert(isPinnedWireModel(wireModel));
+  const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
+  const { value } = readChunk(source, wireModel);
+  responseAssert(value.done && value.done_reason === "stop");
+  const usage = terminalUsage(value, Boolean(value.message.thinking));
+  return {
+    summary: value.message.content,
+    ...(usage ? {
+      usage: Object.fromEntries(Object.entries(usage).filter(([, count]) => count !== null)),
+    } : {}),
+  };
+}
+
 export function transformOllamaChatJson(buffer, {
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
   toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,

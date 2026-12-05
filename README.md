@@ -160,9 +160,11 @@ for its result. If it sends several optional calls, Codex receives the first
 only after PickerMux validates the complete response. Rejected calls carry
 a fixed diagnostic. Installations upgrading from before 0.52.2 need to run
 Ollama certification again.
-For chats with compacted history from another model, start a new chat with
-Ollama or continue with the model that created that history.
+Supported Codex context compaction summarizes long chats with the same
+Direct-certified Ollama model. To switch a compacted chat to another model,
+start a new chat with a brief handoff.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification) ·
+[Ollama context compaction](docs/CONFIGURATION.md#ollama-context-compaction) ·
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
 
 ## Update or recover an installation

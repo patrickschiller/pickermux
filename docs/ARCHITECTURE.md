@@ -63,9 +63,10 @@ providers with a model allowlist verified through `/models`. Both route model
 requests through the Responses API and require exact model-bound certification
 before tool access. `ollama-chat` adapts the native Ollama chat API for
 local text and certified Direct tools. `mlx-chat-completions` is a separate experimental adapter
-for immutable local HF model profiles and reviewed Kolibri tools. Automatic
-loaded-model discovery and the local context-compaction adapter remain
-LM Studio-specific. Reviewed MLX tools can also certify Efficient Fidelity.
+for immutable local HF model profiles and reviewed Kolibri tools. LM Studio
+provides automatic discovery of loaded models. Local V2 context compaction
+is available for LM Studio and Direct-certified Ollama routes. Reviewed MLX
+tools can also certify Efficient Fidelity.
 The companion's integration switch defaults to LM Studio on first install.
 A separate Config action reviews the local LM Studio and Ollama presets.
 Custom provider configurations use the CLI.
@@ -133,6 +134,23 @@ removes only the reviewed Page record shapes with namespace `agent` and no
 call ID, before checking for tool history. Page bodies stay outside the Ollama
 request. Actual tool history and forced tool choices require a current Direct
 receipt and valid request schemas. Unrecognized output records are rejected.
+
+For Codex V2 context compaction, the adapter accepts a bare trailing
+`compaction_trigger` on full replay for an Ollama route with a matching
+Direct receipt and verified server identity. PickerMux sends one bounded,
+nonstreaming summary request to the pinned model on loopback. The validated
+transcript is quoted as data with tool names and result text. The request
+omits tool schemas, credentials, replay IDs, and message annotations. The
+full summary request must finish within the configured total upstream
+deadline. Ordinary tool requests continue through the existing Direct gate
+and use the usual upstream header deadline.
+
+A valid summary becomes an encrypted compaction item authenticated to the
+installation and exact source route. Only that route can restore the item
+for inference or a later compaction. Malformed input, a failed summary, or a
+checkpoint from another route fails closed. Native Guardian projection of
+local checkpoints retains its separate LM Studio requirements.
+[Ollama compaction behavior and limits](CONFIGURATION.md#ollama-context-compaction).
 
 ### MLX model and tool boundary
 

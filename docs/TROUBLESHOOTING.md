@@ -213,10 +213,9 @@ HTTP 400 with `OLLAMA_REQUEST_UNSUPPORTED` means PickerMux rejected that
 request before Ollama began generation. A certified model can hit this error
 if the request contains an unsupported shape.
 
-If Codex switches a compacted chat to Ollama, PickerMux reports
-`OLLAMA_COMPACTED_HISTORY_UNSUPPORTED`. Select Ollama before sending the
-first message in a new chat, or continue the existing chat with the model
-that created the compacted history.
+If the chat carries opaque compacted history from another model, PickerMux
+can report `OLLAMA_COMPACTED_HISTORY_UNSUPPORTED`. Continue with the model
+that created the checkpoint or start a new Ollama chat with a brief handoff.
 
 PickerMux 0.51.1 accepts larger function inventories within the existing
 request-size bounds and accepts valid Codex `request_country` metadata.
@@ -226,6 +225,22 @@ the turn. Existing matching Direct receipts can be reused.
 
 If the request is still rejected, report the fixed code and app and backend
 versions. Keep the original request body private.
+
+## An Ollama chat fails during context compaction
+
+An error beginning with `Error running remote compact task` after successful
+tool calls means Codex stopped while trying to summarize the conversation
+history. PickerMux 0.53.0 can report `OLLAMA_REQUEST_UNSUPPORTED` here after
+the preceding tool calls have already completed. On that backend, continue
+in a fresh chat with a brief handoff that records what already ran and what
+remains.
+
+Supported V2 compaction uses the same Direct-certified Ollama model.
+`INVALID_COMPACTION_REQUEST` indicates an unsupported compaction request.
+`COMPACTION_FAILED` indicates that PickerMux could not finish the summary
+or produce its checkpoint. Give the app and backend versions and fixed
+error code when reporting a failure. Keep the chat and summary private.
+[Ollama context compaction](CONFIGURATION.md#ollama-context-compaction).
 
 ## An Ollama request fails while generating
 

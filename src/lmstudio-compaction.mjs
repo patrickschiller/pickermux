@@ -65,7 +65,7 @@ function textPart(value, types) {
   });
 }
 
-function textInputItem(item) {
+function textInputItem(item, allowNamedToolResults) {
   if (!plainObject(item)) return false;
   if (item.type === undefined || item.type === "message") {
     return shape(item, {
@@ -105,7 +105,11 @@ function textInputItem(item) {
       call_id: nonemptyString,
       output: (value) => string(value) ||
         arrayOf((part) => textPart(part, ["input_text"]))(value),
-    }, { id: optionalString, status });
+    }, {
+      id: optionalString,
+      status,
+      ...(allowNamedToolResults ? { name: nonemptyString, namespace: nonemptyString } : {}),
+    });
   }
   return false;
 }
@@ -130,13 +134,33 @@ export function classifyCompactionRequest(body, { path } = {}) {
   return true;
 }
 
-export function prepareCompactionSummaryRequest(normalizedBody, { contextWindow, reasoningEfforts } = {}) {
+function projectOllamaTranscriptItem(item) {
+  const text = (value) => typeof value === "string"
+    ? value : value.map((part) => part.text).join("");
+  const { type, name, namespace } = item;
+  if (type === "function_call") {
+    return { type, name, namespace, arguments: item.arguments };
+  }
+  if (type === "function_call_output") {
+    // The verified result directly follows its call. The bridge's synthetic
+    // IDs and Codex metadata have no meaning in a text summary.
+    return { type, name, namespace, output: text(item.output) };
+  }
+  if (type === undefined || type === "message") {
+    return { role: item.role, content: text(item.content) };
+  }
+  throw new CompactionError();
+}
+
+export function prepareCompactionSummaryRequest(normalizedBody, {
+  contextWindow, reasoningEfforts, ollamaTranscript = false,
+} = {}) {
   if (
     !plainObject(normalizedBody) ||
     !nonemptyString(normalizedBody.model) ||
     !Array.isArray(normalizedBody.input) ||
     normalizedBody.input.length === 0 ||
-    !normalizedBody.input.every(textInputItem) ||
+    !normalizedBody.input.every((item) => textInputItem(item, ollamaTranscript)) ||
     !Number.isSafeInteger(contextWindow) ||
     contextWindow < 1 ||
     (Object.hasOwn(normalizedBody, "instructions") &&
@@ -146,7 +170,9 @@ export function prepareCompactionSummaryRequest(normalizedBody, { contextWindow,
   ) {
     throw new CompactionError();
   }
-  const transcript = { input: normalizedBody.input };
+  const transcript = {
+    input: ollamaTranscript ? normalizedBody.input.map(projectOllamaTranscriptItem) : normalizedBody.input,
+  };
   if (Object.hasOwn(normalizedBody, "instructions")) {
     transcript.instructions = normalizedBody.instructions;
   }
@@ -261,14 +287,22 @@ function parseSummaryResponse(buffer) {
     messages.push(message);
   }
   const summary = messages.join("\n\n");
-  if (!summary.trim() || Buffer.byteLength(summary) > MAX_COMPACTION_SUMMARY_BYTES) {
-    throw new CompactionError({ response: true });
-  }
   return { summary, usage: response.usage === undefined ? undefined : projectUsage(response.usage) };
 }
 
-export function buildCompactionResponse(buffer, { sealSummary, stream = false } = {}) {
-  const { summary, usage } = parseSummaryResponse(buffer);
+export function buildCompactionResponse(buffer, {
+  sealSummary, stream = false, projectSummary = parseSummaryResponse,
+} = {}) {
+  let summary;
+  let usage;
+  try {
+    ({ summary, usage } = projectSummary(buffer));
+  } catch {
+    throw new CompactionError({ response: true });
+  }
+  if (!nonemptyString(summary) || Buffer.byteLength(summary) > MAX_COMPACTION_SUMMARY_BYTES) {
+    throw new CompactionError({ response: true });
+  }
   let encryptedContent;
   try {
     encryptedContent = sealSummary(summary);

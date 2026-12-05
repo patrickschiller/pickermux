@@ -833,6 +833,16 @@ test("0.53.0 release notes explain sequential Ollama tools and compacted-history
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.53.1 release notes cover local Ollama context compaction and backend updates", async (t) => {
+  const value = await fixture(t, "0.53.1");
+  const tag = "v0.53.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /automatic context compaction on Direct-certified Ollama models.*same local model.*encrypted checkpoint/u);
+  assert.match(body, /Update PickerMux\.app and its installed backend.*Existing Direct certifications remain valid/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

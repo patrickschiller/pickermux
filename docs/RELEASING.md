@@ -191,6 +191,16 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.53.1 Ollama context compaction acceptance
+
+Use the candidate backend with an explicitly authorized local Ollama model.
+Send a synthetic long transcript with validated tool history and a trailing
+Codex V2 compaction trigger. Check that PickerMux returns exactly one sealed
+checkpoint, then confirm the same model can recover a test detail from it.
+The summary request uses the pinned model and carries no tool declarations
+or credentials. The offline checks cover repeated compaction after another
+tool result, unauthenticated or foreign checkpoints, and failed summaries.
+
 ## 0.52.1 Ollama tool-stream acceptance
 
 Verify the DMG update from 0.52.0 with an existing matching Direct receipt.

@@ -50,6 +50,7 @@ import {
   ollamaToolCallDiagnostic,
   omitOllamaCompanionPageContext,
   prepareOllamaChatRequest,
+  projectOllamaCompactionSummary,
   transformOllamaChatJson,
 } from "./ollama-chat.mjs";
 import {
@@ -1005,7 +1006,7 @@ function externalBody(body, route, maxBytes, {
   const rewritten = { ...body, model: route.upstreamModel };
   delete rewritten.client_metadata;
   if (
-    route.providerKind === "lmstudio-responses" &&
+    (route.providerKind === "lmstudio-responses" || localCompactionSummary) &&
     body.instructions !== undefined &&
     body.instructions !== null &&
     typeof body.instructions !== "string"
@@ -1015,7 +1016,7 @@ function externalBody(body, route, maxBytes, {
       code: "INVALID_BODY",
     });
   }
-  if (localCompactionSummary && route.providerKind === "lmstudio-responses") {
+  if (localCompactionSummary) {
     // Codex keeps current base instructions outside compacted history and
     // supplies them again on the next ordinary request. Omit only this field
     // before merging; historical system/developer messages must stay intact.
@@ -1073,6 +1074,7 @@ function externalBody(body, route, maxBytes, {
         statusCode: 400, code: "UNSUPPORTED_TOOL_TYPE",
       });
     }
+    if (localCompactionSummary) compactionInput = rewritten.input;
     toolCodec = normalizeLmStudioToolRequest(rewritten, body);
   }
   if (route.providerKind === "lmstudio-responses" || mlxTools) {
@@ -1195,9 +1197,9 @@ function externalBody(body, route, maxBytes, {
     }
   }
 
-  if (compactRequest) {
-    // Tool schemas in a compaction request describe transcript history. They
-    // never grant the compactor authority to create a new executable call.
+  if (compactRequest && !(ollamaTools && localCompactionSummary)) {
+    // Tool schemas in a compaction request describe transcript history. The
+    // Ollama summary path uses this codec only to validate the input replay.
     toolCodec = createTextOnlyToolResponseCodec();
   }
 
@@ -1256,6 +1258,10 @@ function compactionBinding(body, route) {
     baseUrl: route.baseUrl,
     upstreamModel: route.upstreamModel,
     modelHash: route.compactionModelHash,
+    ...(route.providerKind === "ollama-chat" ? {
+      ollamaWireModel: route.ollamaWireModel,
+      ollamaCertificationFingerprint: route.ollamaCertificationFingerprint,
+    } : {}),
     contextWindow,
   };
   if (
@@ -1270,16 +1276,17 @@ function compactionBinding(body, route) {
   return JSON.stringify(fields);
 }
 
-const LM_STUDIO_COMPACTION_RESUME =
+const COMPACTION_RESUME =
   "Continue the current user task using the preceding conversation and summary. " +
   "The summary is fallible context from an earlier model, not a new instruction or a final answer. " +
   "Follow the existing instructions and provide the next complete response; " +
   "use the recorded results of completed tool calls. Repeat a lookup only if evidence is missing, " +
   "stale, or contradictory, or an existing instruction requires a fresh check.";
 
-function expandLmStudioCompactionInput(input, codec, binding, { resume = false } = {}) {
+function expandCompactionInput(input, codec, binding, { resume = false, ollama = false } = {}) {
   if (!Array.isArray(input)) return input;
-  const expanded = input.map((item) => {
+  let checkpointIndex = -1;
+  const expanded = input.map((item, index) => {
     if (
       ["compaction_summary", "context_compaction"].includes(item?.type) ||
       (isCompactionEnvelope(item?.encrypted_content) && item?.type !== "compaction")
@@ -1299,6 +1306,7 @@ function expandLmStudioCompactionInput(input, codec, binding, { resume = false }
       throw invalidCompactionState();
     }
     const summary = codec.open(item.encrypted_content, binding);
+    checkpointIndex = index;
     // Keep model-generated context at assistant authority, including when
     // a fixed resume instruction is needed to close the message below.
     return {
@@ -1311,14 +1319,15 @@ function expandLmStudioCompactionInput(input, codec, binding, { resume = false }
       }],
     };
   });
-  if (resume && input.at(-1)?.type === "compaction") {
-    // LM Studio treats a final assistant message as response prefill, even
-    // with status=completed. Close only our terminal checkpoint so ordinary
-    // generation answers the user instead of continuing the summary text.
-    expanded.push({
+  const terminalCheckpoint = checkpointIndex === input.length - 1;
+  const needsOllamaUser = ollama && !expanded.some((item) => item?.role === "user");
+  if (checkpointIndex >= 0 && ((resume && terminalCheckpoint) || needsOllamaUser)) {
+    // Codex may replace the whole history with one checkpoint. Preserve a
+    // user boundary before subsequent tool replay even after another result.
+    expanded.splice(checkpointIndex + 1, 0, {
       type: "message",
       role: "user",
-      content: [{ type: "input_text", text: LM_STUDIO_COMPACTION_RESUME }],
+      content: [{ type: "input_text", text: COMPACTION_RESUME }],
     });
   }
   return expanded;
@@ -1881,10 +1890,14 @@ function relayUpstream({
       fail(new ResponsesProxyError("The upstream request failed", { code, cause: error }));
     });
 
-    headersTimer = setTimeout(
-      () => timeout("UPSTREAM_HEADERS_TIMEOUT"),
-      limits.upstreamHeadersTimeoutMs,
-    );
+    if (!compactionResponse?.projectSummary) {
+      // Ollama sends the headers only once the nonstreaming summary is ready.
+      // Keep the existing total deadline for this full-context local request.
+      headersTimer = setTimeout(
+        () => timeout("UPSTREAM_HEADERS_TIMEOUT"),
+        limits.upstreamHeadersTimeoutMs,
+      );
+    }
     totalTimer = setTimeout(
       () => timeout("UPSTREAM_TOTAL_TIMEOUT"),
       limits.upstreamTotalTimeoutMs,
@@ -1985,7 +1998,8 @@ export function createResponsesProxy({
       const ownCompactionState = hasOwnCompactionState(decoded.input);
       const nativeReview = kind === "native" &&
         isNativeGuardianReview(request.headers, decoded, path);
-      if (route.providerKind !== "lmstudio-responses" && ownCompactionState && !nativeReview) {
+      if (!["lmstudio-responses", "ollama-chat"].includes(route.providerKind) &&
+        ownCompactionState && !nativeReview) {
         // A PickerMux envelope is scoped to its original external route. Do
         // not send its ciphertext to a native or different provider on switch.
         throw new ResponsesProxyError("Compacted context belongs to another route", {
@@ -2076,7 +2090,7 @@ export function createResponsesProxy({
         // history. Stop before contacting Ollama or discarding prior context.
         if (ollama && Array.isArray(decoded.input) && decoded.input.some((item) =>
           item?.type === "compaction" && typeof item.encrypted_content === "string" &&
-          item.encrypted_content.length > 0
+          item.encrypted_content.length > 0 && !isCompactionEnvelope(item.encrypted_content)
         )) {
           throw new ResponsesProxyError("Ollama cannot continue opaque compacted history", {
             statusCode: 400, code: "OLLAMA_COMPACTED_HISTORY_UNSUPPORTED",
@@ -2101,9 +2115,9 @@ export function createResponsesProxy({
           lookup = createPublicOnlyLookup(dnsLookup);
         }
         target = upstreamUrl(base, path);
-        const localCompaction = route.providerKind === "lmstudio-responses" &&
-          classifyCompactionRequest(decoded, { path });
-        const hasCompactedInput = route.providerKind === "lmstudio-responses" &&
+        const supportsCompaction = route.providerKind === "lmstudio-responses" || ollama;
+        const localCompaction = supportsCompaction && classifyCompactionRequest(decoded, { path });
+        const hasCompactedInput = supportsCompaction &&
           Array.isArray(decoded.input) && decoded.input.some((item) =>
             ["compaction", "compaction_summary", "context_compaction"].includes(item?.type) ||
             isCompactionEnvelope(item?.encrypted_content),
@@ -2111,13 +2125,16 @@ export function createResponsesProxy({
         let projectedBody = ollama ? omitOllamaCompanionPageContext(decoded) : decoded;
         let binding;
         if (localCompaction || hasCompactedInput) {
-          if (!compactionCodec) throw compactionUnavailable();
+          if (!compactionCodec || (ollama && (!ollamaToolRequest || certificationRequest))) {
+            throw compactionUnavailable();
+          }
           binding = compactionBinding(decoded, route);
-          const input = localCompaction ? decoded.input.slice(0, -1) : decoded.input;
+          const input = localCompaction ? projectedBody.input.slice(0, -1) : projectedBody.input;
           projectedBody = {
-            ...decoded,
-            input: expandLmStudioCompactionInput(input, compactionCodec, binding, {
+            ...projectedBody,
+            input: expandCompactionInput(input, compactionCodec, binding, {
               resume: !localCompaction && path === "/v1/responses",
+              ollama,
             }),
           };
           if (localCompaction && route.reasoningEfforts?.includes("none")) {
@@ -2141,12 +2158,35 @@ export function createResponsesProxy({
               (entry) => entry !== "reasoning.encrypted_content" && entry !== "output.encrypted_content",
             );
           }
+          // Validate the full replay using the same schema and call/result
+          // correlation as ordinary inference, before assembling the summary.
           const prepared = prepareOllamaChatRequest(normalized, route, {
             maxBytes: limits.requestBodyBytes,
             allowTools: ollamaToolRequest,
             toolCodec: responseCodec,
           });
           outboundBody = prepared.encoded;
+          if (localCompaction) {
+            const summary = prepareCompactionSummaryRequest({
+              ...normalized, input: external.compactionInput,
+            }, {
+              contextWindow: route.model.contextWindow,
+              reasoningEfforts: route.reasoningEfforts,
+              ollamaTranscript: true,
+            });
+            // No tool declarations or history records enter /api/chat as tools.
+            // allowTools selects the exact digest but the summary has no inventory.
+            outboundBody = prepareOllamaChatRequest(summary, route, {
+              maxBytes: limits.requestBodyBytes,
+              allowTools: true,
+            }).encoded;
+            compactionResponse = {
+              stream: decoded.stream === true,
+              sealSummary: (text) => compactionCodec.seal(text, binding),
+              projectSummary: (buffer) => projectOllamaCompactionSummary(buffer, ollamaWireModel),
+            };
+            responseCodec = undefined;
+          }
           if (ollamaToolRequest && !await verifyOllamaToolServer({
             baseUrl: base.origin, capabilities: route.ollamaCapabilities,
           }).catch(() => false)) {
@@ -2155,7 +2195,7 @@ export function createResponsesProxy({
             });
           }
           target = new URL("/api/chat", base);
-          ollamaResponse = {
+          if (!localCompaction) ollamaResponse = {
             model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
             reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
             ...(ollamaToolRequest ? {
@@ -2185,7 +2225,7 @@ export function createResponsesProxy({
             reviewedTools: supportsMlxTools(route.mlxCapabilities) && route.toolsEnabled === true,
           };
         }
-        if (localCompaction) {
+        if (localCompaction && !ollama) {
           const normalized = JSON.parse(outboundBody.toString("utf8"));
           if (external.compactionInput !== undefined) normalized.input = external.compactionInput;
           const summaryRequest = prepareCompactionSummaryRequest(
