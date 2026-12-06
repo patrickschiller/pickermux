@@ -1,6 +1,6 @@
 cask "pickermux" do
-  version "0.53.1"
-  sha256 "a07d8f78af7323afc99d4ce06661c7e074b9f4687bf5ab5d11063eaf6e1102e5"
+  version "0.54.1"
+  sha256 "884df2ea893d8655a25ecefaafe75302f3e50b150d7bee752f37546013f12f99"
 
   url "https://github.com/patrickschiller/pickermux/releases/download/v#{version}/PickerMux-macos-universal.dmg"
   name "PickerMux"
