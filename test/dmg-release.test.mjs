@@ -854,6 +854,18 @@ test("0.54.0 release notes cover the Thinking window, image certification, and t
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.54.1 release notes include compaction recovery and the first public 0.54 features", async (t) => {
+  const value = await fixture(t, "0.54.1");
+  const tag = "v0.54.1";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /context compaction reaches its output limit.*retry once on the same certified model within the original time limit/u);
+  assert.match(body, /Show thinking.*resizable window/u);
+  assert.match(body, /Attach PNG, JPEG, or WebP.*Ollama vision.*Certify models/u);
+  assert.match(body, /unadvertised optional Ollama tool call.*same pinned model/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

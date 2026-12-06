@@ -191,6 +191,16 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.54.1 Ollama context compaction acceptance
+
+On the authorized local Ollama test installation, run a synthetic
+tool-heavy transcript through V2 compaction and verify that the same
+certified model can continue from its sealed checkpoint. Fixtures verify
+the once-only retry after a terminal output-limit reply, the revised
+budget and thinking setting, and refusal to commit incomplete output.
+The first public 0.54 release also includes the checks from the 0.54.0
+candidate below.
+
 ## 0.54.0 Ollama image, Thinking, and tool retry acceptance
 
 With the candidate app and backend on an authorized test installation,

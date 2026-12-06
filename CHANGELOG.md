@@ -17,6 +17,8 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.54.1] - 2026-12-06
+
 ### Fixed
 
 - Give long Ollama summaries more room and use the lowest available
@@ -24,6 +26,8 @@ public 0.52.1 release.
   same certified model and a larger bounded budget when available.
 
 ## [0.54.0] - 2026-12-06
+
+The 0.54.0 candidate was tested locally. Its changes ship publicly in 0.54.1.
 
 ### Added
 
@@ -1394,8 +1398,9 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.0...HEAD
-[0.54.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.0
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.1...HEAD
+[0.54.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.1
+[0.54.0]: #0540---2026-12-06
 [0.53.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.1
 [0.53.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.0
 [0.52.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.2
