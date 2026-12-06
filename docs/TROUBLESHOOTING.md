@@ -217,6 +217,10 @@ If the chat carries opaque compacted history from another model, PickerMux
 can report `OLLAMA_COMPACTED_HISTORY_UNSUPPORTED`. Continue with the model
 that created the checkpoint or start a new Ollama chat with a brief handoff.
 
+If context compaction succeeded and the next request fails after another
+Codex chat delegated work to this one, update the installed backend to
+PickerMux 0.54.2 or newer. Then reopen Codex and retry in the affected chat.
+
 PickerMux 0.51.1 accepts larger function inventories within the existing
 request-size bounds and accepts valid Codex `request_country` metadata.
 PickerMux leaves that metadata out of the request to Ollama. Fully quit

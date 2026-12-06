@@ -263,6 +263,11 @@ format and a matching Direct receipt. Chats with checkpoints from other
 models need a fresh handoff or the original model and configuration.
 [Compaction errors](TROUBLESHOOTING.md#an-ollama-chat-fails-during-context-compaction).
 
+PickerMux 0.54.2 supports the task context that Codex Desktop passes from
+another chat to the current Ollama chat, including after a checkpoint.
+The model receives the task text. Codex still controls tool execution and
+approvals for the current chat.
+
 ### Custom Ollama configuration
 
 Save the following as a custom PickerMux configuration, substituting your

@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
+import { createBridgeServer } from "../src/bridge-server.mjs";
 import { COMPACTION_ENVELOPE_PREFIX } from "../src/compaction-envelope.mjs";
+import {
+  REQUIRED_CERTIFICATION_GATES,
+  assertModelCertificationRequestAllowed,
+  recordPassedCertification,
+} from "../src/model-certification.mjs";
 import { OLLAMA_TOOL_PROTOCOL } from "../src/ollama-capabilities.mjs";
-import { createResponsesProxy } from "../src/responses-proxy.mjs";
 
 const MODEL = "ollama/example:latest";
 const OTHER_MODEL = "ollama/other:latest";
@@ -152,22 +160,26 @@ async function harness(t, {
     [OTHER_MODEL, { ...route, slug: OTHER_MODEL, upstreamModel: "other:latest" }],
     [NATIVE_MODEL, { kind: "native-openai", slug: NATIVE_MODEL }],
   ]);
-  const proxy = createResponsesProxy({
-    compactionSecret: SECRET, nativeBaseUrl: `${baseUrl}/v1`, limits,
-    registry: { resolve: (model) => routes.get(model) },
+  const bridge = createBridgeServer({
+    capabilityToken: SECRET, nativeBaseUrl: `${baseUrl}/v1`, limits,
+    registry: {
+      resolve: (model) => routes.get(model),
+      listModels: () => [...routes.keys()].map((id) => ({ id })),
+    },
     externalRequestGate: async (admission) => {
       admissions.push(admission);
       await onAdmission(admission, admissions.length);
     },
     credentialResolver: async () => { credentialReads += 1; return "provider-credential-canary"; },
   });
-  const bridgeUrl = await listen(t, http.createServer((request, response) => void proxy(request, response, request.url)));
+  const bridgeUrl = await listen(t, bridge);
   return {
     calls, fixtures, admissions, routes,
     get versionChecks() { return versionChecks; },
     get credentialReads() { return credentialReads; },
-    async send(body) {
-      const response = await fetch(`${bridgeUrl}/v1/responses`, {
+    async send(body, { useCapability = true } = {}) {
+      const base = useCapability ? bridgeUrl + bridge.capabilityPath : bridgeUrl;
+      const response = await fetch(`${base}/v1/responses`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${NATIVE_HEADER}`, cookie: NATIVE_HEADER },
         body: JSON.stringify(body),
@@ -268,6 +280,103 @@ test("Ollama resumes after a retained checkpoint and recompacts after a tool res
     model: MODEL, input: [{ role: "assistant", content: "An ordinary assistant item." }],
   }), 400, "OLLAMA_REQUEST_UNSUPPORTED");
   assert.equal(proxy.calls.length, 3);
+});
+
+test("Ollama resumes from a checkpoint followed by a retained Codex delegation under its exact Direct receipt", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "pickermux-delegation-certification-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const storePath = path.join(directory, "certifications.json");
+  const proxy = await harness(t, {
+    onAdmission: ({ publicModelId, ...grant }) =>
+      assertModelCertificationRequestAllowed(storePath, publicModelId, grant),
+  });
+  const route = proxy.routes.get(MODEL);
+  const receipt = await recordPassedCertification(storePath, {
+    providerId: route.providerId,
+    providerKind: route.providerKind,
+    baseUrl: route.baseUrl,
+    publicModelId: MODEL,
+    upstreamModelId: route.upstreamModel,
+    contextWindow: route.model.contextWindow,
+    reasoning: { effort: "none", efforts: ["none"], ollamaThinkByEffort: { none: false } },
+    capabilities: route.ollamaCapabilities,
+    codexClientVersion: "0.171.0",
+  }, Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true])));
+  proxy.routes.set(MODEL, { ...route, ollamaCertificationFingerprint: receipt.fingerprint });
+
+  const checkpoint = checkpointOf(await proxy.send(compact()));
+  const sourceThreadId = "20000000-0000-4000-8000-000000000002";
+  const delegationId = "fco_10000000-0000-4000-8000-000000000001";
+  const turnId = "native-turn-canary";
+  const delegatedPrompt = "Check <worksheet> & preserve &lt;literal&gt;.\nReport the remaining step.";
+  const delegation = {
+    type: "function_call_output",
+    id: delegationId,
+    namespace: "codex_app",
+    name: "send_message_to_thread",
+    output: `<codex_delegation>\n  <source_thread_id>${sourceThreadId}</source_thread_id>\n` +
+      "  <input>Check &lt;worksheet&gt; &amp; preserve &amp;lt;literal&amp;gt;.\n" +
+      "Report the remaining step.</input>\n</codex_delegation>",
+    internal_chat_message_metadata_passthrough: { turn_id: turnId },
+  };
+  const input = [checkpoint, delegation];
+  const request = { model: MODEL, input, tools: TOOLS, tool_choice: "auto" };
+  assertError(await proxy.send(request, { useCapability: false }), 404, "NOT_FOUND");
+  assert.equal(proxy.calls.length, 1);
+  assert.equal(proxy.admissions.length, 1);
+
+  proxy.fixtures.push(reply("The sample worksheet has one step left."));
+  const resumed = await proxy.send(request);
+  assert.equal(resumed.status, 200, resumed.body);
+  assert.equal(JSON.parse(resumed.body).output[0].content[0].text, "The sample worksheet has one step left.");
+  assert.equal(proxy.calls.length, 2);
+  const replay = proxy.calls[1];
+  const [summary, context, continuation] = replay.body.messages.slice(-3);
+  const quotedPrompt = JSON.stringify(delegatedPrompt);
+  assert.equal(summary.role, "assistant");
+  assert.match(summary.content, /synthetic-summary-canary/u);
+  assert.equal(context.role, "assistant");
+  assert.ok(context.content.includes(quotedPrompt));
+  assert.deepEqual(replay.body.messages.filter(({ content }) => content.includes(quotedPrompt)), [context]);
+  assert.equal(continuation.role, "user");
+  assert.match(continuation.content, /continue the current task/iu);
+  assert.ok(!continuation.content.includes(delegatedPrompt));
+  assert.equal(replay.body.model, WIRE_MODEL);
+  assert.equal(replay.body.tools.length, 1);
+  assert.ok(replay.body.messages.every((message) =>
+    message.role !== "tool" && !Object.hasOwn(message, "tool_calls")));
+  assert.equal(replay.headers.authorization, undefined);
+  assert.equal(replay.headers.cookie, undefined);
+
+  const recompact = checkpointOf(await proxy.send(compact([...input, TRIGGER])));
+  assert.notEqual(recompact.encrypted_content, checkpoint.encrypted_content);
+  const summaryCall = proxy.calls[2];
+  const { transcript } = summaryPrompt(summaryCall);
+  assert.ok(transcript.input.some(({ role, content }) =>
+    role === "assistant" && content.includes(quotedPrompt)));
+  assert.equal(summaryCall.body.tools, undefined);
+  for (const call of [replay, summaryCall]) {
+    const wire = JSON.stringify(call);
+    for (const privateValue of [sourceThreadId, delegationId, turnId, SECRET, NATIVE_HEADER]) {
+      assert.ok(!wire.includes(privateValue));
+    }
+    assert.doesNotMatch(wire, /codex_delegation|source_thread_id|send_message_to_thread|codex_app|pickermux\.compaction\./u);
+  }
+
+  for (const lookalike of [
+    { ...delegation, output: delegation.output.replace("</input>", "</foreign>") },
+    { ...delegation, name: "different_unpaired_output" },
+    { ...delegation, call_id: CALL_ID },
+  ]) {
+    assertError(await proxy.send({ ...request, input: [checkpoint, lookalike] }), 400, "OLLAMA_REQUEST_UNSUPPORTED");
+  }
+  assert.equal(proxy.calls.length, 3);
+  assert.equal(proxy.versionChecks, 3);
+  assert.equal(proxy.credentialReads, 0);
+  for (const admission of proxy.admissions) {
+    assert.equal(admission.requiresDirectReceipt, true);
+    assert.equal(admission.requiredDirectFingerprint, receipt.fingerprint);
+  }
 });
 
 test("Ollama V2 compaction rejects tampered and cross-route checkpoints before forwarding", async (t) => {

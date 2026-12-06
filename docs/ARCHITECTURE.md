@@ -155,6 +155,13 @@ call ID, before checking for tool history. Page bodies stay outside the Ollama
 request. Actual tool history and forced tool choices require a current Direct
 receipt and valid request schemas. Unrecognized output records are rejected.
 
+Codex Desktop also delivers tasks from another chat as standalone
+`codex_app/send_message_to_thread` results. Before replay, the Ollama
+adapter validates that record and extracts the task text as attributed
+assistant context at the original position. A terminal handoff in ordinary
+inference receives a fixed continuation instruction. Chat and item IDs stay
+inside PickerMux. Paired tool results follow the existing replay rules.
+
 For Codex V2 context compaction, the adapter accepts a bare trailing
 `compaction_trigger` on full replay for an Ollama route with a matching
 Direct receipt and verified server identity. PickerMux sends a bounded,

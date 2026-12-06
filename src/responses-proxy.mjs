@@ -50,7 +50,7 @@ import {
 import {
   createOllamaChatSseTransformer,
   ollamaToolCallDiagnostic,
-  omitOllamaCompanionPageContext,
+  projectOllamaCompanionInput,
   prepareOllamaChatRequest,
   projectOllamaCompactionSummary,
   transformOllamaChatJson,
@@ -2176,7 +2176,7 @@ export function createResponsesProxy({
             ["compaction", "compaction_summary", "context_compaction"].includes(item?.type) ||
             isCompactionEnvelope(item?.encrypted_content),
           );
-        let projectedBody = ollama ? omitOllamaCompanionPageContext(decoded) : decoded;
+        let projectedBody = ollama ? projectOllamaCompanionInput(decoded) : decoded;
         let binding;
         if (localCompaction || hasCompactedInput) {
           if (!compactionCodec || (ollama && (!ollamaToolRequest || certificationRequest))) {
