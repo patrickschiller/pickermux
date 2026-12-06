@@ -17,6 +17,14 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.54.2] - 2026-12-06
+
+### Fixed
+
+- Resume Ollama chats when Codex delivers a task from another chat, including
+  after context compaction. PickerMux forwards the task text as attributed
+  context and keeps the routing IDs inside the bridge.
+
 ## [0.54.1] - 2026-12-06
 
 ### Fixed
@@ -1398,7 +1406,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.1...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.2...HEAD
+[0.54.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.2
 [0.54.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.1
 [0.54.0]: #0540---2026-12-06
 [0.53.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.1

@@ -211,6 +211,7 @@ Ollama Direct tools require Ollama 0.40.18 or newer, a reviewed local model iden
 PickerMux gives Codex one Ollama tool call at a time after validating the full response.
 Invalid Ollama tool calls include a fixed validation marker when available.
 Long Direct-certified Ollama chats support Codex context compaction on the same model.
+Ollama chats can continue when Codex passes them a task from another chat.
 Start a new chat with Ollama to continue work from another model's compacted chat.
 Use certify --model SLUG or the companion's Certify models action with Codex closed.
 To reload those settings, fully quit Codex, refresh the picker, and reopen Codex.

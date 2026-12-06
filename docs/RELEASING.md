@@ -191,6 +191,14 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.54.2 Ollama delegated chat acceptance
+
+On the authorized local Ollama installation, resume a text conversation
+from an authenticated checkpoint followed by a synthetic Codex chat handoff.
+Check that the same certified model receives the task context and continues.
+Regression fixtures check that the source and item IDs stay inside the
+bridge and malformed standalone results fail before reaching Ollama.
+
 ## 0.54.1 Ollama context compaction acceptance
 
 On the authorized local Ollama test installation, run a synthetic

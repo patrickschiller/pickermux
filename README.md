@@ -165,8 +165,9 @@ If the retry fails, Codex receives a diagnostic code. Installations
 upgrading from before 0.52.2 need to run Ollama certification again.
 Supported Codex context compaction summarizes long chats with the same
 Direct-certified Ollama model. PickerMux can retry once when the summary
-reaches its output limit and the model has a larger summary budget. To switch
-a compacted chat to another model, start a new chat with a brief handoff.
+reaches its output limit and the model has a larger summary budget. An Ollama
+chat can also continue after Codex passes it a task from another chat. To
+switch a compacted chat to another model, start a new chat with a brief handoff.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification) ·
 [Ollama context compaction](docs/CONFIGURATION.md#ollama-context-compaction) ·
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).

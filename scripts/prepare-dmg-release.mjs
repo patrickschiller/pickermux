@@ -13,6 +13,10 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.54.2": [
+    "- Continue an Ollama chat when Codex delivers a task from another chat, including after automatic context compaction.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+  ],
   "0.54.1": [
     "- Continue long Ollama chats when context compaction reaches its output limit. PickerMux gives the summary more room and can retry once on the same certified model within the original time limit.",
     "- Open **Show thinking** in its own resizable window. Dismissing the menu leaves it open and keeps the token usage cards in place.",

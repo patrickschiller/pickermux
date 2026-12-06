@@ -111,6 +111,12 @@ inference once, adding only fixed guidance to the validated request. Codex
 controls sandbox and approval. Unsupported responses use fixed redacted
 errors. Token telemetry carries counts and a generation duration.
 
+For an Ollama chat receiving a delegated Codex task, the adapter validates
+the exact standalone result and extracts its text as attributed assistant
+context. It drops chat and item IDs and record metadata. The wrapper does
+not authenticate the sender or authorize a tool, sandbox escalation or
+approval. Unknown standalone results and unmatched tool outputs fail closed.
+
 For Ollama context compaction, only a fully validated terminal reply that
 reached the output limit permits a retry. The bridge checks the Direct
 receipt and runtime again and uses the same pinned model, tool-free
