@@ -225,6 +225,23 @@ Deferred Tool Search stays outside this Ollama mode.
 Use [Local provider presets](#local-provider-presets) for menu setup. Use the
 example below for a custom or multi-provider configuration.
 
+### Ollama image attachments
+
+Use Ollama 0.40.18 or newer and an installed local model that reports vision
+support. With Ollama running, fully quit Codex and choose **Certify models…**
+in PickerMux. You can also target the exact picker slug with
+`pickermux certify --model 'ollama/MODEL:TAG'`. PickerMux sends a synthetic
+image and verifies the answer at each offered reasoning setting. The image
+check is independent of Direct tool certification.
+
+After the image check passes, reopen Codex and attach a PNG, JPEG, or WebP in
+the composer. The bridge sends the embedded image to the certified local model
+and omits Codex’s attachment path label. The configured request size limit
+also covers the image data and the conversation replay. Image URLs and file
+references are unsupported. Automatic Ollama compaction requires text-only
+history, so long conversations that contain images may require a new chat.
+[Ollama Vision API](https://docs.ollama.com/capabilities/vision).
+
 ### Ollama context compaction
 
 When Codex asks to compact a long chat with a Direct-certified Ollama model,

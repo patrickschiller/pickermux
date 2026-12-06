@@ -149,6 +149,7 @@ test("a loaded-model replacement never reuses the previous model receipt", async
       assert.deepEqual(capabilities, {
         certifiedModelSlugs: [],
         efficientFidelityModelSlugs: [],
+        visionModelSlugs: [],
       });
 
       dependencies.discoverImpl = async () => ({ models: [replacement] });
@@ -274,7 +275,7 @@ test("reviewed MLX protocols are eligible for the complete installation certific
   assert.deepEqual(transactions[0].targetModelIds, [model.id]);
 });
 
-test("installation leaves Ollama tools for explicit certification and only reviewed local models qualify", async (t) => {
+test("installation leaves Ollama tools and vision for explicit certification and only reviewed models qualify", async (t) => {
   const { input, dependencies, models, transactions } = await fixture(t);
   const ollama = { id: "ollama", kind: "ollama-chat" };
   const local = {
@@ -307,7 +308,7 @@ test("installation leaves Ollama tools for explicit certification and only revie
   assert.deepEqual(skipped.certified, []);
   await assert.rejects(
     certify({ ...ollamaInput, all: false, onlyUncertified: false, model: local.id }, ollamaDependencies),
-    /no reviewed tool protocol identity/u,
+    /no reviewed tool protocol or vision identity/u,
   );
   assert.equal(transactions.length, 0);
 
@@ -332,4 +333,17 @@ test("installation leaves Ollama tools for explicit certification and only revie
   await certify({ ...ollamaInput, all: false, onlyUncertified: false, model: local.id }, bothPending);
   assert.deepEqual(transactions[4].targetModelIds, []);
   assert.deepEqual(transactions[4].ollamaTextOnlyRecoveryModelIds, [local.id]);
+
+  const visionOnly = {
+    ...local,
+    ollamaVision: { ollamaModelDigest: `sha256:${"5".repeat(64)}`, ollamaVersion: "0.40.18" },
+  };
+  const visionDependencies = {
+    ...ollamaDependencies,
+    discoverImpl: async () => ({ models: [visionOnly, reviewed] }),
+  };
+  const skippedVision = await certify(ollamaInput, visionDependencies);
+  assert.deepEqual(skippedVision.certified, []);
+  await certify({ ...ollamaInput, all: false, onlyUncertified: false, model: visionOnly.id }, visionDependencies);
+  assert.deepEqual(transactions[5].targetModelIds, [visionOnly.id]);
 });

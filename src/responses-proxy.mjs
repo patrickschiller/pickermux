@@ -1,6 +1,7 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
-import { ollamaPinnedModel, supportsOllamaTools } from "./ollama-capabilities.mjs";
-import { verifyOllamaToolServer } from "./ollama-discovery.mjs";
+import { ollamaPinnedModel, ollamaPinnedModelForVision, supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { verifyOllamaModelServer } from "./ollama-discovery.mjs";
+import { ollamaUserImageInput } from "./ollama-image.mjs";
 
 import dns from "node:dns";
 import http from "node:http";
@@ -70,6 +71,7 @@ import {
 } from "./web-search-wire.mjs";
 import {
   RESPONSE_TRANSFORM_MAX_BYTES,
+  ResponseTransformError,
   createSseResponseTransformer,
   shouldTransformResponse,
   transformJsonResponse,
@@ -306,6 +308,9 @@ const PUBLIC_ERROR_CODES = new Set([
   "NOT_FOUND",
   "OLLAMA_COMPACTED_HISTORY_UNSUPPORTED",
   "OLLAMA_GENERATION_FAILED",
+  "OLLAMA_IMAGE_COMPACTION_UNSUPPORTED",
+  "OLLAMA_IMAGE_NOT_CERTIFIED",
+  "OLLAMA_IMAGE_UNSUPPORTED",
   "OLLAMA_MULTIPLE_TOOL_CALLS",
   "OLLAMA_REQUEST_UNSUPPORTED",
   "OLLAMA_REQUIRED_TOOL_NOT_CALLED",
@@ -315,6 +320,7 @@ const PUBLIC_ERROR_CODES = new Set([
   "OLLAMA_TOOL_CALL_TRUNCATED",
   "OLLAMA_TOOL_IDENTITY_CHANGED",
   "OLLAMA_TOOL_OUTPUT_UNSUPPORTED",
+  "OLLAMA_VISION_IDENTITY_CHANGED",
   "PROVIDER_CREDENTIAL_UNAVAILABLE",
   "SEARCH_MODEL_UNAVAILABLE",
   "SEARCH_SERVICE_ERROR",
@@ -935,6 +941,7 @@ function enforceTextOnlyRequest(rewritten, source) {
 
 function externalBody(body, route, maxBytes, {
   certificationRequest = false,
+  ollamaVisionProbe = false,
   compactRequest = false,
   localCompactionSummary = false,
   onTextOnlyCompaction,
@@ -1000,7 +1007,7 @@ function externalBody(body, route, maxBytes, {
 
   const mlxTools = route.providerKind === "mlx-chat-completions" && supportsMlxTools(route.mlxCapabilities);
   const ollamaTools = route.providerKind === "ollama-chat" && supportsOllamaTools(route.ollamaCapabilities);
-  const toolsEnabled = (route.providerKind !== "ollama-chat" || ollamaTools) &&
+  const toolsEnabled = !ollamaVisionProbe && (route.providerKind !== "ollama-chat" || ollamaTools) &&
     (route.providerKind !== "mlx-chat-completions" || mlxTools) &&
     (route.toolsEnabled === true || certificationRequest);
   const rewritten = { ...body, model: route.upstreamModel };
@@ -1373,6 +1380,9 @@ function publicProxyError(error) {
     NOT_FOUND: "Endpoint not found",
     OLLAMA_COMPACTED_HISTORY_UNSUPPORTED: "Ollama cannot continue this compacted chat. Start a new chat with Ollama or continue with the model that created the compacted history",
     OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
+    OLLAMA_IMAGE_COMPACTION_UNSUPPORTED: "Ollama cannot compact chat history with image attachments. Start a new chat when more context is needed",
+    OLLAMA_IMAGE_NOT_CERTIFIED: "The selected Ollama model needs image certification. Use Certify models in PickerMux with Codex closed, or select a model that supports images",
+    OLLAMA_IMAGE_UNSUPPORTED: "Attach a PNG, JPEG, or WebP image directly in Codex using standard detail. Check that the image fits the request size limit",
     OLLAMA_MULTIPLE_TOOL_CALLS: "Ollama attempted multiple tool calls in one response. Retry with one tool call at a time",
     OLLAMA_REQUEST_UNSUPPORTED: "PickerMux could not translate this request to Ollama's supported chat format",
     OLLAMA_REQUIRED_TOOL_NOT_CALLED: "Ollama completed the response without the required tool call",
@@ -1382,6 +1392,7 @@ function publicProxyError(error) {
     OLLAMA_TOOL_CALL_TRUNCATED: "Ollama reached the output limit while returning a tool call. Retry with a smaller step",
     OLLAMA_TOOL_IDENTITY_CHANGED: "The certified Ollama runtime is unavailable or has changed. Start the reviewed server or refresh the picker and certify again",
     OLLAMA_TOOL_OUTPUT_UNSUPPORTED: "Ollama returned a tool call without authority for this request. Check the model's tool certification and retry",
+    OLLAMA_VISION_IDENTITY_CHANGED: "The Ollama runtime for certified image attachments is unavailable or has changed. Start the reviewed server or refresh the picker and certify again",
     UNKNOWN_MODEL: "The requested model is not configured",
     UPSTREAM_ABORTED: "The upstream response ended unexpectedly",
     UPSTREAM_HEADERS_TIMEOUT: "The upstream service did not send response headers before the time limit",
@@ -1437,6 +1448,8 @@ function relayUpstream({
   tokenUsageObserver,
   onOllamaProgressStart,
   measureRequestDuration = false,
+  retryUnadvertisedOllamaTool = false,
+  upstreamDeadline,
 }) {
   return new Promise((resolve) => {
     // Body decoding and admission can await work before these listeners exist.
@@ -1463,7 +1476,8 @@ function relayUpstream({
       ...(onOllamaProgressStart ? { onProgressSample: (sample) => ollamaProgress?.sample(sample) } : {}),
     };
 
-    const finish = (success = false) => {
+    const onDrain = () => upstreamResponse?.resume();
+    const finish = (success = false, retryError) => {
       if (settled) return;
       settled = true;
       clearTimeout(headersTimer);
@@ -1471,9 +1485,10 @@ function relayUpstream({
       clearTimeout(totalTimer);
       request.off("aborted", onClientAbort);
       response.off("close", onClientClose);
+      response.off("drain", onDrain);
       try { ollamaProgress?.finish(); } catch { /* Observation cannot affect inference. */ }
-      tokenUsageObserver?.finish(success);
-      resolve();
+      if (!retryError) tokenUsageObserver?.finish(success);
+      resolve(retryError);
     };
 
     const fail = (error) => {
@@ -1481,6 +1496,11 @@ function relayUpstream({
       terminating = true;
       upstreamRequest.destroy();
       upstreamResponse?.destroy();
+      if (retryUnadvertisedOllamaTool && !response.headersSent && !response.destroyed && !request.aborted &&
+          error instanceof ResponseTransformError && error.code === "OLLAMA_TOOL_CALL_NOT_ADVERTISED") {
+        finish(false, error);
+        return;
+      }
       if (
         ["sse", "chat-sse"].includes(transformMode) &&
         response.headersSent &&
@@ -1782,7 +1802,7 @@ function relayUpstream({
             fail(error);
           }
         });
-        response.on("drain", () => incoming.resume());
+        response.on("drain", onDrain);
         incoming.once("end", () => {
           if (settled || terminating) return;
           if (requestStarted !== undefined) {
@@ -1900,7 +1920,7 @@ function relayUpstream({
     }
     totalTimer = setTimeout(
       () => timeout("UPSTREAM_TOTAL_TIMEOUT"),
-      limits.upstreamTotalTimeoutMs,
+      upstreamDeadline === undefined ? limits.upstreamTotalTimeoutMs : Math.ceil(upstreamDeadline - performance.now()),
     );
     try { ollamaProgress = onOllamaProgressStart?.(); } catch { /* Observation cannot affect inference. */ }
     try { upstreamRequest.end(body); } catch (error) { fail(error); }
@@ -1994,6 +2014,7 @@ export function createResponsesProxy({
       let compactionResponse;
       let mlxResponse;
       let ollamaResponse;
+      let ollamaToolRetry;
 
       const ownCompactionState = hasOwnCompactionState(decoded.input);
       const nativeReview = kind === "native" &&
@@ -2046,28 +2067,49 @@ export function createResponsesProxy({
         }
       } else {
         const ollama = route.providerKind === "ollama-chat";
-        const ollamaToolRequest = ollama && (route.toolsEnabled === true || certificationRequest);
+        const ollamaImages = ollama && ollamaUserImageInput(decoded.input);
+        const ollamaVisionProbe = ollamaImages && certificationRequest;
+        const ollamaToolRequest = ollama && !ollamaVisionProbe && (route.toolsEnabled === true || certificationRequest);
         const ollamaWireModel = ollamaToolRequest ? ollamaPinnedModel(route.ollamaCapabilities) : undefined;
-        try {
-          await externalRequestGate({
-            publicModelId: decoded.model,
-            certificationRequest,
-            requiresDirectReceipt: route.toolsEnabled === true,
-            ...(ollama && route.toolsEnabled === true && !certificationRequest
-              ? { requiredDirectFingerprint: route.ollamaCertificationFingerprint } : {}),
-            requiresEfficientFidelityReceipt:
-              route.clientToolSearchEnabled === true,
+        const imageWireModel = ollamaImages ? ollamaPinnedModelForVision(route.ollamaVision) : undefined;
+        if (ollamaImages && (!imageWireModel || imageWireModel !== route.ollamaVisionWireModel ||
+          (!ollamaVisionProbe && !route.ollamaVisionCertificationFingerprint))) {
+          throw new ResponsesProxyError("The selected Ollama model is not certified for image input", {
+            statusCode: 400, code: "OLLAMA_IMAGE_NOT_CERTIFIED",
           });
-        } catch (error) {
-          throw new ResponsesProxyError(
-            "The selected model is temporarily unavailable during certification",
-            {
-              statusCode: 503,
-              code: "MODEL_CERTIFICATION_PENDING",
-              cause: error,
-            },
-          );
         }
+        if (imageWireModel && ollamaToolRequest && (imageWireModel !== ollamaWireModel ||
+          route.ollamaVision.ollamaVersion !== route.ollamaCapabilities.ollamaVersion)) {
+          throw new ResponsesProxyError("Ollama image and tool certification identify different models or runtimes", {
+            statusCode: 503, code: "OLLAMA_VISION_IDENTITY_CHANGED",
+          });
+        }
+        const assertCurrentCertification = async () => {
+          try {
+            await externalRequestGate({
+              publicModelId: decoded.model,
+              certificationRequest,
+              requiresDirectReceipt: !ollamaVisionProbe && route.toolsEnabled === true,
+              ...(ollama && route.toolsEnabled === true && !certificationRequest
+                ? { requiredDirectFingerprint: route.ollamaCertificationFingerprint } : {}),
+              ...(ollamaImages && !ollamaVisionProbe ? {
+                requiresVisionReceipt: true,
+                requiredVisionFingerprint: route.ollamaVisionCertificationFingerprint,
+              } : {}),
+              requiresEfficientFidelityReceipt: route.clientToolSearchEnabled === true,
+            });
+          } catch (error) {
+            throw new ResponsesProxyError(
+              "The selected model is temporarily unavailable during certification",
+              {
+                statusCode: 503,
+                code: "MODEL_CERTIFICATION_PENDING",
+                cause: error,
+              },
+            );
+          }
+        };
+        await assertCurrentCertification();
         const base = assertApiBaseUrl(route.baseUrl);
         if (ollama && (
           base.protocol !== "http:" || base.hostname !== "127.0.0.1" ||
@@ -2083,6 +2125,12 @@ export function createResponsesProxy({
         }
         if (ollama && Object.hasOwn(decoded, "tools") && !Array.isArray(decoded.tools)) {
           throw new ResponsesProxyError("The request tools must be a JSON array", {
+            statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
+          });
+        }
+        if (ollamaVisionProbe && (decoded.tools?.length > 0 ||
+          (decoded.tool_choice !== undefined && decoded.tool_choice !== "none"))) {
+          throw new ResponsesProxyError("The Ollama image probe cannot request tools", {
             statusCode: 400, code: "OLLAMA_REQUEST_UNSUPPORTED",
           });
         }
@@ -2117,6 +2165,11 @@ export function createResponsesProxy({
         target = upstreamUrl(base, path);
         const supportsCompaction = route.providerKind === "lmstudio-responses" || ollama;
         const localCompaction = supportsCompaction && classifyCompactionRequest(decoded, { path });
+        if (localCompaction && ollamaImages) {
+          throw new ResponsesProxyError("Ollama cannot compact image inputs", {
+            statusCode: 400, code: "OLLAMA_IMAGE_COMPACTION_UNSUPPORTED",
+          });
+        }
         const hasCompactedInput = supportsCompaction &&
           Array.isArray(decoded.input) && decoded.input.some((item) =>
             ["compaction", "compaction_summary", "context_compaction"].includes(item?.type) ||
@@ -2145,6 +2198,7 @@ export function createResponsesProxy({
         }
         const external = externalBody(projectedBody, route, limits.requestBodyBytes, {
           certificationRequest,
+          ollamaVisionProbe,
           compactRequest: localCompaction || path === "/v1/responses/compact",
           localCompactionSummary: localCompaction,
           onTextOnlyCompaction,
@@ -2155,7 +2209,9 @@ export function createResponsesProxy({
           const normalized = JSON.parse(outboundBody.toString("utf8"));
           if (Array.isArray(normalized.include)) {
             normalized.include = normalized.include.filter(
-              (entry) => entry !== "reasoning.encrypted_content" && entry !== "output.encrypted_content",
+              (entry) => ![
+                "reasoning.encrypted_content", "output.encrypted_content", "message.input_image.image_url",
+              ].includes(entry),
             );
           }
           // Validate the full replay using the same schema and call/result
@@ -2163,6 +2219,7 @@ export function createResponsesProxy({
           const prepared = prepareOllamaChatRequest(normalized, route, {
             maxBytes: limits.requestBodyBytes,
             allowTools: ollamaToolRequest,
+            imageWireModel,
             toolCodec: responseCodec,
           });
           outboundBody = prepared.encoded;
@@ -2187,24 +2244,35 @@ export function createResponsesProxy({
             };
             responseCodec = undefined;
           }
-          if (ollamaToolRequest && !await verifyOllamaToolServer({
-            baseUrl: base.origin, capabilities: route.ollamaCapabilities,
-          }).catch(() => false)) {
-            throw new ResponsesProxyError("The Ollama runtime does not match certification", {
-              statusCode: 503, code: "OLLAMA_TOOL_IDENTITY_CHANGED",
-            });
-          }
+          const assertRuntimeIdentity = async (timeoutMs, checkDeadline) => {
+            const verified = await verifyOllamaModelServer({
+              baseUrl: base.origin,
+              capabilities: ollamaImages ? route.ollamaVision : route.ollamaCapabilities,
+              timeoutMs,
+            }).catch(() => false);
+            checkDeadline?.();
+            if (!verified) {
+              throw new ResponsesProxyError("The Ollama runtime does not match certification", {
+                statusCode: 503, code: ollamaImages ? "OLLAMA_VISION_IDENTITY_CHANGED" : "OLLAMA_TOOL_IDENTITY_CHANGED",
+              });
+            }
+          };
+          if (ollamaToolRequest || ollamaImages) await assertRuntimeIdentity();
           target = new URL("/api/chat", base);
           if (!localCompaction) ollamaResponse = {
             model: decoded.model, upstreamModel: route.upstreamModel, stream: decoded.stream === true,
             reasoningEffort: normalized.reasoning?.effort ?? route.reasoningEffort ?? "none",
+            ollamaWireModel: imageWireModel ?? ollamaWireModel,
             ...(ollamaToolRequest ? {
-              ollamaWireModel, toolCodec: responseCodec, noArgumentTools: prepared.noArgumentTools,
+              toolCodec: responseCodec, noArgumentTools: prepared.noArgumentTools,
               requireToolCall: normalized.tool_choice === "required",
               serializeToolCalls: !certificationRequest && route.toolsEnabled === true &&
                 [undefined, "auto"].includes(normalized.tool_choice),
             } : {}),
           };
+          if (ollamaResponse?.serializeToolCalls && prepared.prepareToolRetry) {
+            ollamaToolRetry = { prepare: prepared.prepareToolRetry, assertCurrentCertification, assertRuntimeIdentity };
+          }
         }
         if (route.providerKind === "mlx-chat-completions") {
           if (path !== "/v1/responses" ||
@@ -2274,7 +2342,7 @@ export function createResponsesProxy({
         ? createTokenUsageObserver({ onUsage: (usage) => onTokenUsage(route.providerId, usage) })
         : undefined;
       try {
-        await relayUpstream({
+        const relayOptions = {
           request,
           response,
           target,
@@ -2293,7 +2361,43 @@ export function createResponsesProxy({
             ? onOllamaProgressStart : undefined,
           measureRequestDuration: tokenUsageObserver !== undefined && route.providerKind === "lmstudio-responses" &&
             path === "/v1/responses" && compactionResponse === undefined,
+        };
+        if (!ollamaToolRetry) {
+          await relayUpstream(relayOptions);
+          return;
+        }
+
+        // A replacement may run only before any response has been sent to Codex.
+        const upstreamDeadline = performance.now() + limits.upstreamTotalTimeoutMs;
+        const rejectedCall = await relayUpstream({
+          ...relayOptions, upstreamDeadline, retryUnadvertisedOllamaTool: true,
         });
+        if (!rejectedCall) return;
+        if (request.aborted || response.destroyed || response.writableEnded) {
+          tokenUsageObserver?.finish();
+          return;
+        }
+
+        const body = ollamaToolRetry.prepare();
+        if (!body) throw rejectedCall;
+        const remainingTime = () => {
+          const remaining = Math.ceil(upstreamDeadline - performance.now());
+          if (remaining <= 0) {
+            throw new ResponsesProxyError("The upstream request timed out", {
+              statusCode: 504, code: "UPSTREAM_TOTAL_TIMEOUT",
+            });
+          }
+          return remaining;
+        };
+        await ollamaToolRetry.assertCurrentCertification();
+        await ollamaToolRetry.assertRuntimeIdentity(remainingTime(), remainingTime);
+        await ollamaToolRetry.assertCurrentCertification();
+        remainingTime();
+        await relayUpstream({
+          ...relayOptions, body, upstreamDeadline,
+          headers: { ...headers, "content-length": String(body.length) },
+        });
+        tokenUsageObserver?.finish();
       } catch (error) {
         tokenUsageObserver?.finish();
         throw error;

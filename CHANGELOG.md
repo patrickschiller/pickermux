@@ -17,6 +17,22 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.54.0] - 2026-12-06
+
+### Added
+
+- Accept Codex image attachments on locally certified Ollama vision models.
+  The image check runs independently of Direct tool certification.
+
+### Fixed
+
+- Open Ollama’s **Show thinking** display in a separate window that stays
+  enabled after the menu closes. Keep the menu’s activity area compact as
+  Ollama starts streaming so the token usage cards stay in place.
+- Retry an ordinary Direct-certified Ollama request once when the model
+  selects a function outside its current tool list before Codex receives
+  any response. The retry uses the same pinned model and tool inventory.
+
 ## [0.53.1] - 2026-12-05
 
 ### Fixed
@@ -1372,7 +1388,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.53.1...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.0...HEAD
+[0.54.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.0
 [0.53.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.1
 [0.53.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.53.0
 [0.52.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.52.2

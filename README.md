@@ -7,8 +7,8 @@
 **Use local Ollama and LM Studio models alongside native models in Codex Desktop.**
 
 PickerMux adds provider models to the Codex picker and shows their token usage
-in the macOS menu bar. For Ollama, the menu also shows live progress, estimated
-tokens per second, and optional thinking text.
+in the macOS menu bar. For Ollama, the menu also shows live progress and estimated
+tokens per second. A separate window can show the thinking text Ollama streams.
 
 **[Download PickerMux for macOS](https://github.com/patrickschiller/pickermux/releases/latest/download/PickerMux-macos-universal.dmg)**
 — one signed and notarized DMG for Apple silicon and Intel.
@@ -118,12 +118,13 @@ Open the PickerMux menu during a request to see **Ollama activity**.
 | --- | --- |
 | **Ollama activity** | The latest active request's phase and elapsed time, including **Preparing**, **Thinking**, **Responding**, or **Preparing a tool call**. |
 | **Live output** | Estimated output tokens and average tokens per second once enough streamed text arrives. The `≈` marks estimates based on streamed answer and thinking text. |
-| **Show thinking** | The new thinking text a reasoning-capable model streams after you enable the switch. PickerMux clears it when the request ends or the menu closes. The switch starts off each time you reopen the menu. |
+| **Show thinking** | Opens a separate window for new thinking text. It stays open when you dismiss the menu. Closing the window or turning off the switch stops the display. |
 | **Token usage** | Input and output bars with exact provider-reported counts for **Last model request** and **Since reset**. Once a request finishes, **Output speed** uses Ollama's reported generation time. LM Studio's **Request rate** uses the full request duration. |
 
 The picker offers the thinking controls supported by your Ollama model. On
 models with a simple thinking switch, **High** is labelled **Thinking on
-(Ollama)**. **Show thinking** in the menu controls what PickerMux displays.
+(Ollama)**. **Show thinking** controls the display. Its text clears at the end of
+each request and the window can stay open for the next one.
 Token counts survive restarts and backend upgrades. **Config → Token usage →
 Reset accumulated counts…** clears the accumulated counts and keeps the latest
 request.
@@ -157,15 +158,27 @@ model. Codex controls tool execution and approvals.
 
 PickerMux asks Ollama to finish the response after one tool call and wait
 for its result. If it sends several optional calls, Codex receives the first
-only after PickerMux validates the complete response. Rejected calls carry
-a fixed diagnostic. Installations upgrading from before 0.52.2 need to run
-Ollama certification again.
+only after PickerMux validates the complete response. When tools are
+optional and Ollama picks a function outside the current tool list,
+PickerMux can retry generation once before sending a response to Codex.
+If the retry fails, Codex receives a diagnostic code. Installations
+upgrading from before 0.52.2 need to run Ollama certification again.
 Supported Codex context compaction summarizes long chats with the same
 Direct-certified Ollama model. To switch a compacted chat to another model,
 start a new chat with a brief handoff.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification) ·
 [Ollama context compaction](docs/CONFIGURATION.md#ollama-context-compaction) ·
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).
+
+## Attach screenshots to an Ollama chat
+
+With an updated PickerMux app and backend, use a vision model on Ollama
+0.40.18 or newer. Fully quit Codex and choose **Certify models…** in the
+PickerMux menu. After the image check passes, reopen Codex, select that model,
+and attach your PNG, JPEG, or WebP screenshot in the message composer. Image
+support is checked independently of tool calling, so models that support
+text and images can use it even without tools.
+[Ollama image attachments](docs/CONFIGURATION.md#ollama-image-attachments).
 
 ## Update or recover an installation
 

@@ -1,6 +1,6 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
 import { MLX_COMMANDS, runMlxCli } from "./mlx-cli.mjs";
-import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { supportsOllamaTools, supportsOllamaVision } from "./ollama-capabilities.mjs";
 
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -26,6 +26,7 @@ import {
   resolveCertificationStatuses,
   runEfficientFidelityCertification,
   runModelCertification,
+  runOllamaVisionCertification,
 } from "./certification-runner.mjs";
 import {
   assertManagedLaunchAgent,
@@ -109,9 +110,12 @@ import {
   clearModelCertificationDeactivation,
   commitModelCertificationDeactivation,
   computeCertificationFingerprint,
+  computeOllamaVisionFingerprint,
   listPendingModelCertificationIds,
   recordPassedCertification,
   recordPassedEfficientFidelityCertification,
+  recordPassedOllamaCertification,
+  recordPassedOllamaVisionCertification,
   stageModelCertificationDeactivation,
 } from "./model-certification.mjs";
 import {
@@ -282,8 +286,9 @@ GPT-Live WebRTC bootstrap uses the native ChatGPT service; delegated tasks retai
 their selected model. Voice audio and startup context go to OpenAI. This requires
 account voice availability and a compatible Codex client; unknown schemas fail closed.
 Setup and install automatically certify eligible providers without a valid receipt.
-Ollama certification runs only when explicitly requested and checks tool calls
-and their results at every reasoning level offered for the model.
+Ollama certification runs only when explicitly requested. It independently
+checks tool calls and inline image attachments on eligible models at every
+offered reasoning level. Image inputs use the exact certified local model.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
 Native Guardian reviews can consume authenticated compacted LM Studio context.
 Completed review streams retain known native metadata and timing events.
@@ -297,6 +302,7 @@ Mandatory-reasoning models receive bounded reasoning headroom in every base prob
 After a certification-probe upgrade, stale LM Studio receipts require recertification.
 certify --direct-only runs every base probe and skips optional Efficient Fidelity.
 It replaces previous tool-search authority with a fresh Direct-only certification.
+Eligible Ollama image input is checked independently with or without this option.
 An explicit providers:[] configuration keeps the native Codex picker through
 PickerMux; setup and refresh require no external models and grant no external tools.
 Legacy MLX servers remain text-only. Reviewed MLX tool protocols use the full certification matrix.
@@ -530,14 +536,12 @@ export async function buildCatalog({
         models: discovery.models,
         codexClientVersion,
       })
-    : { certifiedModelSlugs: [], efficientFidelityModelSlugs: [] };
-  const { certifiedModelSlugs, efficientFidelityModelSlugs } = capabilities;
+    : { certifiedModelSlugs: [], efficientFidelityModelSlugs: [], visionModelSlugs: [] };
   const catalog = buildMixedCodexCatalog({
     discoveredModels: discovery.models,
     bundledCatalog,
     nativeCatalog: nativeCatalog.catalog,
-    certifiedModelSlugs,
-    efficientFidelityModelSlugs,
+    ...capabilities,
   });
   const writtenPath = await writeCatalogAtomic(outputPath, catalog);
   return {
@@ -545,8 +549,7 @@ export async function buildCatalog({
     bundledCatalog,
     nativeCatalog,
     codexClientVersion,
-    certifiedModelSlugs,
-    efficientFidelityModelSlugs,
+    ...capabilities,
     catalog,
     writtenPath,
   };
@@ -1299,6 +1302,8 @@ async function serve({
       requiresDirectReceipt,
       requiredDirectFingerprint,
       requiresEfficientFidelityReceipt,
+      requiresVisionReceipt,
+      requiredVisionFingerprint,
     }) {
       return assertModelCertificationRequestAllowed(
         certificationPath,
@@ -1308,6 +1313,8 @@ async function serve({
           requiresDirectReceipt,
           requiredDirectFingerprint,
           requiresEfficientFidelityReceipt,
+          requiresVisionReceipt,
+          requiredVisionFingerprint,
         },
       );
     },
@@ -1481,7 +1488,9 @@ function assertMatchingCertificationSubjects(expected, current) {
     if (
       !currentSubject ||
       computeCertificationFingerprint(currentSubject) !==
-        computeCertificationFingerprint(entry.subject)
+        computeCertificationFingerprint(entry.subject) ||
+      ((currentSubject.ollamaVision !== undefined || entry.subject.ollamaVision !== undefined) &&
+        computeOllamaVisionFingerprint(currentSubject) !== computeOllamaVisionFingerprint(entry.subject))
     ) {
       throw new Error(
         `External model ${entry.subject.publicModelId} changed during certification; no receipt was published`,
@@ -1501,7 +1510,10 @@ function assertCertificationModelsDeactivated(catalog, targetModelIds) {
     if (
       catalogModel.tool_mode !== null ||
       catalogModel.shell_type !== "disabled" ||
-      catalogModel.supports_search_tool !== false
+      catalogModel.supports_search_tool !== false ||
+      (catalogModel.input_modalities !== undefined &&
+        (!Array.isArray(catalogModel.input_modalities) || catalogModel.input_modalities.length !== 1 ||
+          catalogModel.input_modalities[0] !== "text"))
     ) {
       throw new Error(
         `Certification model ${modelId} was not published conservatively`,
@@ -1532,7 +1544,8 @@ function assertOllamaTextOnlyRecovery(config, catalog, externalModels, modelIds)
     const configured = provider?.models?.find((entry) => entry.slug === candidate.id);
     if (provider?.kind !== "ollama-chat" || candidate.providerKind !== provider.kind ||
       candidate.providerBaseUrl !== provider.baseUrl || !configured || configured.id !== candidate.upstreamId ||
-      configured.contextWindow !== candidate.contextWindow || supportsOllamaTools(candidate.capabilities)) {
+      configured.contextWindow !== candidate.contextWindow || supportsOllamaTools(candidate.capabilities) ||
+      supportsOllamaVision(candidate.ollamaVision)) {
       throw new Error(
         `Pending Ollama model ${candidate.id} no longer matches a text-only configuration; retry certification`,
       );
@@ -1596,8 +1609,11 @@ export async function runCertificationTransaction({
   clearDeactivationImpl = clearModelCertificationDeactivation,
   listPendingImpl = listPendingModelCertificationIds,
   runModelCertificationImpl = runModelCertification,
+  runOllamaVisionCertificationImpl = runOllamaVisionCertification,
   runEfficientFidelityCertificationImpl = runEfficientFidelityCertification,
   recordPassedCertificationImpl = recordPassedCertification,
+  recordPassedOllamaCertificationImpl = recordPassedOllamaCertification,
+  recordPassedOllamaVisionCertificationImpl = recordPassedOllamaVisionCertification,
   recordPassedEfficientFidelityCertificationImpl =
     recordPassedEfficientFidelityCertification,
 } = {}) {
@@ -1713,14 +1729,22 @@ export async function runCertificationTransaction({
     for (const entry of rebound) {
       const { candidate, subject } = entry;
       currentModelId = candidate.id;
+      const ollama = subject.providerKind === "ollama-chat";
+      const supportsDirect = !ollama || supportsOllamaTools(subject.capabilities);
+      const supportsVision = ollama && supportsOllamaVision(subject.ollamaVision);
+      const supportsEfficientFidelity =
+        !directOnly && (subject.providerKind === "lmstudio-responses" ||
+          (subject.providerKind === "mlx-chat-completions" && supportsMlxTools(subject.capabilities)));
+      if (!supportsDirect && !supportsVision) {
+        throw new Error("The local Ollama model has no reviewed tool protocol or vision identity");
+      }
       emitCertificationProgress(onProgress, {
         phase: "model",
         index: completed.length + 1,
         total: rebound.length,
-        probeCount: !directOnly && (subject.providerKind === "lmstudio-responses" ||
-          (subject.providerKind === "mlx-chat-completions" && supportsMlxTools(subject.capabilities))) ? 9 : 7,
+        probeCount: supportsEfficientFidelity ? 9 : supportsDirect ? 7 : 0,
       });
-      assertMatchingCertificationSubjects(
+      const assertModelUnchanged = async () => assertMatchingCertificationSubjects(
         [entry],
         await currentCertificationSubjects({
           config,
@@ -1733,33 +1757,47 @@ export async function runCertificationTransaction({
         }),
       );
 
-      const gates = await runModelCertificationImpl({
+      const probeOptions = {
         baseUrl: bridgeBaseUrl(config, runtime),
         model: { ...candidate, providerKind: subject.providerKind },
         certificationToken: runtime.instanceId,
         onProgress,
-      });
-      assertMatchingCertificationSubjects(
-        [entry],
-        await currentCertificationSubjects({
-          config,
-          codexPath,
-          credentialResolver,
-          targetModelIds: [candidate.id],
-          exactSet: false,
-          discoverImpl,
-          clientVersionImpl,
-        }),
-      );
-      const receipt = await recordPassedCertificationImpl(
-        paths.certificationPath,
-        subject,
-        gates,
-      );
+      };
+      await assertModelUnchanged();
 
-      const supportsEfficientFidelity =
-        !directOnly && (subject.providerKind === "lmstudio-responses" ||
-          (subject.providerKind === "mlx-chat-completions" && supportsMlxTools(subject.capabilities)));
+      let directGates;
+      let directFailure;
+      if (supportsDirect) {
+        try {
+          directGates = await runModelCertificationImpl(probeOptions);
+        } catch (error) {
+          if (!supportsVision) throw error;
+          directFailure = "tool-probe-failed";
+        }
+        await assertModelUnchanged();
+      }
+      let visionGates;
+      let visionFailure;
+      if (supportsVision) {
+        try {
+          visionGates = await runOllamaVisionCertificationImpl(probeOptions);
+        } catch (error) {
+          if (!directGates) throw error;
+          visionFailure = "image-probe-failed";
+        }
+        await assertModelUnchanged();
+      }
+      let receipt;
+      let visionReceipt;
+      if (directGates && visionGates) {
+        ({ directReceipt: receipt, visionReceipt } = await recordPassedOllamaCertificationImpl(
+          paths.certificationPath, subject, { directGates, visionGates },
+        ));
+      } else if (directGates) {
+        receipt = await recordPassedCertificationImpl(paths.certificationPath, subject, directGates);
+      } else {
+        visionReceipt = await recordPassedOllamaVisionCertificationImpl(paths.certificationPath, subject, visionGates);
+      }
       let efficientFidelity = supportsEfficientFidelity
         ? "direct-fallback"
         : "not-applicable";
@@ -1819,8 +1857,14 @@ export async function runCertificationTransaction({
       completed.push({
         model: candidate.id,
         status: "valid",
-        passedAt: receipt.passedAt,
+        passedAt: (receipt ?? visionReceipt).passedAt,
         efficientFidelity,
+        ...(supportsVision ? {
+          vision: visionReceipt ? "enabled" : "probe-failed",
+          ...(visionReceipt ? { visionPassedAt: visionReceipt.passedAt } : { visionFailure }),
+          direct: receipt ? "enabled" : supportsDirect ? "probe-failed" : "not-applicable",
+          ...(directFailure ? { directFailure } : {}),
+        } : {}),
         ...(efficientFidelityFailure
           ? { efficientFidelityFailure }
           : {}),
@@ -1830,7 +1874,8 @@ export async function runCertificationTransaction({
       });
       emitCertificationProgress(onProgress, {
         phase: "model-passed",
-        mode: efficientFidelity === "enabled" ? "efficient" : "direct",
+        mode: efficientFidelity === "enabled" ? "efficient" :
+          visionReceipt ? (receipt ? "direct-vision" : "vision") : "direct",
       });
     }
 
@@ -1964,7 +2009,8 @@ export async function certify({
   ]);
   const isTextOnly = (entry) => {
     const kind = providerKinds.get(entry.providerId);
-    return (kind === "ollama-chat" && !supportsOllamaTools(entry.capabilities)) ||
+    return (kind === "ollama-chat" && !supportsOllamaTools(entry.capabilities) &&
+      !supportsOllamaVision(entry.ollamaVision)) ||
       (kind === "mlx-chat-completions" && !supportsMlxTools(entry.capabilities));
   };
   const textOnly = discovery.models.filter(isTextOnly);
@@ -1974,7 +2020,7 @@ export async function certify({
   const selectedTextOnly = all ? undefined : textOnly.find((entry) => entry.id === model);
   if (selectedTextOnly && !ollamaTextOnlyRecoveryModelIds.includes(selectedTextOnly.id)) {
     throw new Error(providerKinds.get(selectedTextOnly.providerId) === "ollama-chat"
-      ? "The local Ollama model has no reviewed tool protocol identity"
+      ? "The local Ollama model has no reviewed tool protocol or vision identity"
       : "The local MLX model has no reviewed tool protocol; upgrade its server before certification");
   }
   const supported = discovery.models.filter((entry) => !isTextOnly(entry) &&
@@ -2011,7 +2057,7 @@ export async function certify({
     }
     throw new Error(
       all
-        ? "No external model with a reviewed tool protocol is available for certification"
+        ? "No external model with a reviewed tool protocol or Ollama vision identity is available for certification"
         : `External model ${model} was not discovered`,
     );
   }
@@ -4304,6 +4350,15 @@ export async function runCli(argv, {
       }
       for (const entry of result.certified) {
         process.stdout.write(`PASS  certification: ${entry.model}\n`);
+        if (entry.vision === "enabled") {
+          process.stdout.write(`PASS  image attachments: ${entry.model}\n`);
+        }
+        if (entry.vision === "probe-failed") {
+          process.stdout.write(`FALLBACK  image probe failed; Direct tools retained: ${entry.model}\n`);
+        }
+        if (entry.direct === "probe-failed") {
+          process.stdout.write(`FALLBACK  tool probe failed; image attachments available: ${entry.model}\n`);
+        }
         if (entry.efficientFidelity !== "not-applicable") {
           process.stdout.write(
             entry.efficientFidelity === "enabled"

@@ -13,6 +13,12 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.54.0": [
+    "- Open **Show thinking** in its own resizable window. Dismissing the menu leaves it open and keeps the token usage cards in place.",
+    "- Attach PNG, JPEG, or WebP screenshots directly in Codex with a certified local Ollama vision model. Quit Codex and use **Certify models…** to run the image check, then reopen Codex and select that model.",
+    "- Recover from an unadvertised optional Ollama tool call with one retry on the same pinned model before Codex receives any response.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+  ],
   "0.53.1": [
     "- Keep long Codex tasks moving after automatic context compaction on Direct-certified Ollama models. PickerMux summarizes the conversation on the same local model and restores its encrypted checkpoint for the next turn.",
     "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",

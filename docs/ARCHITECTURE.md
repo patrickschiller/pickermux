@@ -62,7 +62,8 @@ adds LM Studio-specific metadata discovery and request adapters.
 providers with a model allowlist verified through `/models`. Both route model
 requests through the Responses API and require exact model-bound certification
 before tool access. `ollama-chat` adapts the native Ollama chat API for
-local text and certified Direct tools. `mlx-chat-completions` is a separate experimental adapter
+local text, certified image attachments, and certified Direct tools.
+`mlx-chat-completions` is a separate experimental adapter
 for immutable local HF model profiles and reviewed Kolibri tools. LM Studio
 provides automatic discovery of loaded models. Local V2 context compaction
 is available for LM Studio and Direct-certified Ollama routes. Reviewed MLX
@@ -71,7 +72,7 @@ The companion's integration switch defaults to LM Studio on first install.
 A separate Config action reviews the local LM Studio and Ollama presets.
 Custom provider configurations use the CLI.
 
-### Ollama text and Direct tools
+### Ollama text, image attachments, and Direct tools
 
 The `ollama-chat` adapter uses a literal IPv4 loopback HTTP origin and an
 explicit list of tagged model IDs. Discovery verifies the installed tag
@@ -101,8 +102,14 @@ consecutively numbered Ollama calls in the same response. It exposes only
 index zero after a successful completion and clean EOF. Later calls and
 any accompanying text that could imply they ran are omitted from replay.
 Malformed or unadvertised calls anywhere in the response prevent tool
-output. Explicitly required calls and certification probes still require a
-single call. Codex runs tools and owns approval.
+output. Before sending a response to Codex for an ordinary request with
+optional tools, PickerMux can discard a response that selected an
+unadvertised function and retry generation once with fixed guidance.
+The retry uses the same pinned model, reasoning level and tool inventory
+within the original total upstream deadline. PickerMux rechecks the
+certified server version and validates the new response from scratch.
+Required calls, forced selections and certification probes retain their
+strict checks. Codex runs tools and owns approval.
 Ollama’s Direct mode covers function tools and matching tool results. For an
 explicitly closed empty argument schema, the adapter advertises one fixed
 boolean field to Ollama. Only that exact value decodes to an empty argument
@@ -122,11 +129,24 @@ the route with its conservative `none` profile.
 The adapter projects text instructions and full message history into
 `POST /api/chat`. It translates bounded UTF-8 NDJSON or JSON responses
 into the Responses format. Provider-visible data is limited to the local
-model selector, text messages, generation controls, streaming preference, and
-the function schemas and matching history authorized by Direct certification.
+model selector, text messages, certified image attachments, generation
+controls, streaming preference, and the function schemas and matching history
+authorized by Direct certification.
 The adapter validates the terminal Ollama frame before publishing usage.
 Its output timing comes from `eval_duration` and is associated with the same
 request as `prompt_eval_count` and `eval_count`.
+
+The catalog advertises image input after a separate certification passes the
+synthetic image check at every published reasoning effort. Discovery checks
+the vision capability on the tag and on the immutable local digest. The image
+receipt binds that digest, Ollama version, endpoint, context, thinking profile,
+and Codex version. Each image request checks the receipt and Ollama version
+and uses the pinned local selector. The adapter accepts canonical inline
+PNG, JPEG, and WebP data in user messages and maps it to Ollama’s per-message
+`images` array. The reviewed Codex attachment label loses its local path.
+The adapter rejects remote URLs, file IDs, and image-bearing tool results.
+Ollama V2 compaction rejects transcripts containing images.
+[Ollama Vision API](https://docs.ollama.com/capabilities/vision).
 
 On follow-up turns, Codex Desktop can represent open and selected Page
 context as standalone `function_call_output` records. For Ollama, PickerMux
@@ -683,13 +703,14 @@ A separate in-memory tracker projects the latest active Ollama request,
 its phase and elapsed time. The live estimate uses one token per four UTF-8
 bytes of streamed answer and thinking text and averages the rate across
 observed stream samples. The companion polls the dedicated capability-scoped
-endpoint while its menu is visible. The installed CLI checks the runtime
-identity before returning a progress payload. A short, renewed display
+endpoint while the menu or the separate thinking window is open. The
+installed CLI checks the runtime identity before returning a progress payload.
+A short, renewed display
 lease allows a bounded tail of Ollama’s thinking text to reach the local
-companion. Closed views revoke the lease, and expiry clears it if the
-companion stops polling. The tracker is independent of the exact terminal
-counts and generation timing, which continue through the existing numeric
-health and usage projections.
+companion. Closing the thinking window revokes the lease, and expiry clears
+it if the companion stops polling. The tracker is independent of the exact
+terminal counts and generation timing, which continue through the existing
+numeric health and usage projections.
 [Ollama streaming and thinking fields](https://docs.ollama.com/capabilities/thinking#stream-the-reasoning-trace).
 
 Only non-negative safe integer input/output counts are accepted. Total is

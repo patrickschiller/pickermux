@@ -3,8 +3,8 @@ import { normalizeMlxCapabilities, supportsMlxTools } from "./mlx-capabilities.m
 import { validateBridgeConfig } from "./bridge-config.mjs";
 import { MODEL_DEFAULT_REASONING_DESCRIPTION, publishedOllamaThinkProfile } from "./catalog.mjs";
 import { certificationSubjectForModel } from "./certification-runner.mjs";
-import { computeCertificationFingerprint } from "./model-certification.mjs";
-import { ollamaPinnedModel } from "./ollama-capabilities.mjs";
+import { computeCertificationFingerprint, computeOllamaVisionFingerprint } from "./model-certification.mjs";
+import { ollamaPinnedModel, ollamaPinnedModelForVision } from "./ollama-capabilities.mjs";
 import { normalizeOllamaThinkProfile, OLLAMA_PLAIN_THINKING } from "./ollama-thinking.mjs";
 
 export const NATIVE_CODEX_BASE_URL =
@@ -179,9 +179,12 @@ function discoveredBySlug(discoveredModels) {
   return result;
 }
 
-function mixedExternalRoutes(config, assignments, discoveredModels, certifiedModelSlugs, codexClientVersion) {
+function mixedExternalRoutes(config, assignments, {
+  discoveredModels, certifiedModelSlugs, visionModelSlugs, codexClientVersion,
+}) {
   const discovered = discoveredBySlug(discoveredModels);
   const direct = new Set(certifiedModelSlugs);
+  const vision = new Set(visionModelSlugs);
   return assignments.map(({ provider, configuredModel, catalogModel, upstreamModel }) => {
     const live = discovered.get(catalogModel.slug);
     const mlx = provider.kind === "mlx-chat-completions";
@@ -200,13 +203,34 @@ function mixedExternalRoutes(config, assignments, discoveredModels, certifiedMod
     const mlxCapabilities = mlxIdentityMatches ? normalizeMlxCapabilities(live.capabilities) : {};
     const mlxTools = mlxIdentityMatches && supportsMlxTools(mlxCapabilities) &&
       isCurrentBridgeCatalogModel(catalogModel);
-    const ollamaWireModel = ollama && live?.providerId === provider.id &&
-      live.upstreamId === upstreamModel && live.contextWindow === configuredModel.contextWindow
-      ? ollamaPinnedModel(live.capabilities) : undefined;
-    const ollamaThink = (ollamaWireModel && normalizeOllamaThinkProfile(live)) || publishedThink;
+    const ollamaIdentityMatches = ollama && live?.providerId === provider.id &&
+      live.upstreamId === upstreamModel && live.contextWindow === configuredModel.contextWindow;
+    const ollamaWireModel = ollamaIdentityMatches ? ollamaPinnedModel(live.capabilities) : undefined;
+    const liveThink = ollamaIdentityMatches ? normalizeOllamaThinkProfile(live) : undefined;
+    const visionCandidate = ollamaIdentityMatches && live.providerKind === provider.kind &&
+      live.providerBaseUrl === provider.baseUrl && liveThink
+      ? ollamaPinnedModelForVision(live.ollamaVision) : undefined;
+    const ollamaVisionWireModel = ollamaWireModel &&
+      (visionCandidate !== ollamaWireModel || live.ollamaVision?.ollamaVersion !== live.capabilities.ollamaVersion)
+      ? undefined : visionCandidate;
+    const ollamaThink = ((ollamaWireModel || ollamaVisionWireModel) && liveThink) || publishedThink;
     const ollamaCertificationFingerprint = ollamaWireModel && codexClientVersion &&
       direct.has(catalogModel.slug) && isCurrentBridgeCatalogModel(catalogModel)
       ? computeCertificationFingerprint(certificationSubjectForModel({ config, model: live, codexClientVersion }))
+      : undefined;
+    const imageModalities = catalogModel.input_modalities;
+    const publishedEfforts = catalogModel.supported_reasoning_levels;
+    const visionPublished = ollamaVisionWireModel && isCurrentBridgeCatalogModel(catalogModel) &&
+      Array.isArray(imageModalities) && imageModalities.length === 2 &&
+      imageModalities[0] === "text" && imageModalities[1] === "image" &&
+      catalogModel.context_window === configuredModel?.contextWindow &&
+      catalogModel.max_context_window === configuredModel?.contextWindow &&
+      catalogModel.default_reasoning_level === liveThink.reasoningEffort &&
+      Array.isArray(publishedEfforts) && publishedEfforts.length === liveThink.reasoningEfforts.length &&
+      liveThink.reasoningEfforts.every((effort, index) => publishedEfforts[index]?.effort === effort) &&
+      JSON.stringify(publishedThink) === JSON.stringify(liveThink);
+    const ollamaVisionCertificationFingerprint = visionPublished && codexClientVersion && vision.has(catalogModel.slug)
+      ? computeOllamaVisionFingerprint(certificationSubjectForModel({ config, model: live, codexClientVersion }))
       : undefined;
     const catalogProfile = catalogReasoning(catalogModel);
     const model = configuredModel
@@ -264,6 +288,11 @@ function mixedExternalRoutes(config, assignments, discoveredModels, certifiedMod
         ollamaWireModel,
         ollamaCapabilities: Object.freeze({ ...live.capabilities }),
         ...(ollamaCertificationFingerprint ? { ollamaCertificationFingerprint } : {}),
+      } : {}),
+      ...(ollamaVisionWireModel ? {
+        ollamaVisionWireModel,
+        ollamaVision: Object.freeze({ ...live.ollamaVision }),
+        ...(ollamaVisionCertificationFingerprint ? { ollamaVisionCertificationFingerprint } : {}),
       } : {}),
       model,
       ...(reasoningEffort ? { reasoningEffort } : {}),
@@ -374,6 +403,7 @@ export function buildProviderRegistry({
   config,
   discoveredModels,
   certifiedModelSlugs = [],
+  visionModelSlugs = [],
   codexClientVersion,
 } = {}) {
   const normalizedConfig = validateBridgeConfig(config);
@@ -389,9 +419,7 @@ export function buildProviderRegistry({
     ? mixedExternalRoutes(
         normalizedConfig,
         split.externalAssignments,
-        discoveredModels,
-        certifiedModelSlugs,
-        codexClientVersion,
+        { discoveredModels, certifiedModelSlugs, visionModelSlugs, codexClientVersion },
       )
     : configuredExternalRoutes(normalizedConfig);
   const routeMap = new Map();

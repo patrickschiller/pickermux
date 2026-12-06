@@ -30,6 +30,7 @@ async function fixture(t, {
   discovery,
   catalogModels = [NATIVE_MODEL, EXTERNAL_MODEL],
   nativeOnly = false,
+  ollama = false,
 } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "bridge-doctor-"));
   t.after(async () => {
@@ -39,7 +40,13 @@ async function fixture(t, {
   const configInput = {
     schemaVersion: 2,
     bridge: {},
-    providers: nativeOnly ? [] : [
+    providers: nativeOnly ? [] : ollama ? [{
+      id: "ollama", kind: "ollama-chat", baseUrl: "http://127.0.0.1:11434", allowPrivateNetwork: true,
+      models: [{
+        id: "example:latest", slug: "ollama/example:latest", displayName: "Example",
+        type: "llm", contextWindow: 8_192,
+      }],
+    }] : [
       {
         id: "lmstudio",
         kind: "lmstudio-responses",
@@ -133,6 +140,40 @@ test("doctor retains a failed discovery check for an empty configured allowlist 
   const result = await runBridgeDoctor(nativeDoctorOptions(f, { models: [], providers: [{ id: "lmstudio" }] }));
   assert.equal(result.ok, false);
   assert.equal(result.checks.find((entry) => entry.name === "external-discovery").status, "fail");
+});
+
+test("doctor reports certified image input and detects catalog and receipt drift", async (t) => {
+  const model = {
+    id: "ollama/example:latest", providerId: "ollama", providerKind: "ollama-chat",
+  };
+  for (const [imagePublished, status] of [[true, "valid"], [true, "missing"], [false, "valid"]]) {
+    await t.test(`catalog image=${imagePublished}, certification=${status}`, async (t) => {
+      const external = {
+        ...EXTERNAL_MODEL,
+        slug: model.id,
+        input_modalities: imagePublished ? ["text", "image"] : ["text"],
+        tool_mode: null,
+        shell_type: "disabled",
+        supports_search_tool: false,
+      };
+      const f = await fixture(t, { ollama: true, catalogModels: [NATIVE_MODEL, external] });
+      const options = nativeDoctorOptions(f, { models: [model], providers: [{ id: "ollama" }] });
+      const result = await runBridgeDoctor({
+        ...options,
+        certificationStatusesImpl: async () => [{
+          model, certification: { status: "missing" }, visionCertification: { status },
+        }],
+      });
+      const check = result.checks.find((entry) => entry.name === "tool-certifications");
+      if (imagePublished && status === "valid") {
+        assert.equal(check.status, "pass");
+        assert.match(check.detail, /1 with image input, 0 conservative text-only/u);
+      } else {
+        assert.equal(check.status, "fail");
+        assert.match(check.detail, /image capability drift/u);
+      }
+    });
+  }
 });
 
 test("doctor retains automatic discovery support for a deliberately unloaded local provider", async (t) => {

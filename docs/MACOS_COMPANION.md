@@ -99,16 +99,17 @@ the rate across observed stream samples.
 Ollama’s reported counts and measured generation speed appear in **Token
 usage** after the request finishes.
 
-Turn on **Show thinking** to see the thinking text your selected model
-supplies after you enable the switch. This uses the model’s current reasoning
-setting. The menu keeps a bounded recent portion for the active request,
-clears it when that request ends or you close the menu, and starts with the
-switch off each time you open the menu. PickerMux stores no thinking
-transcript.
+Turn on **Show thinking** to open a resizable **Ollama Thinking** window. It
+shows a bounded recent portion of the thinking your selected model supplies
+after you enable the switch, using the current reasoning setting in Codex.
+Dismissing the menu leaves the window and switch active. Text clears when the
+request ends and the window stays ready for the next one. Close the window or
+turn the switch off to stop the display. The switch starts off when PickerMux
+launches. PickerMux stores no thinking transcript.
 [Ollama thinking controls](CONFIGURATION.md#ollama-reasoning-settings).
 
-This section requires both PickerMux.app and its installed backend at
-0.52.0 or newer.
+Live activity requires PickerMux.app and the installed backend at 0.52.0 or
+newer. The separate window requires an updated PickerMux.app.
 [Missing Ollama activity or thinking](TROUBLESHOOTING.md#ollama-live-activity-or-thinking-is-missing).
 
 ## Token usage

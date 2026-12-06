@@ -199,9 +199,9 @@ Both must be at 0.52.0 or newer. Fully quit Codex before reviewing a backend
 update. Reopen Codex, select a local Ollama model, send a prompt, and open
 PickerMux’s menu while the request is running.
 
-If **Ollama activity** shows progress without thinking text, check the
-selected model’s reasoning setting in Codex and turn on **Show thinking** in
-the open menu. The display starts with the next thinking text Ollama sends.
+If the **Ollama Thinking** window stays empty, check the selected model’s
+reasoning setting in Codex. Turn on **Show thinking** in the PickerMux menu
+to open the window. The display starts with the next thinking text Ollama sends.
 A short request can finish before the next live update. Exact counts and
 generation speed remain available in **Token usage** when Ollama reports
 them.
@@ -249,12 +249,16 @@ PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
 streams. Codex receives at most one tool call per reply. If Ollama sends
 several optional calls, PickerMux validates the full response and passes
 only the first. Codex can supply its result and let the model request
-another in the next reply.
+another in the next reply. When Ollama selects an unadvertised function on
+an ordinary Direct-certified request with optional tools, PickerMux can
+retry generation once if it has sent no response to Codex. The original
+request's total timeout still applies. If Ollama repeats the mistake or
+output has already reached Codex, the error is surfaced.
 
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
-| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field on a text-only route. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
+| `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field without permission to use tools. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
 | `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more calls than the request permits, including calls spread across stream chunks. Ask for one tool call per reply and wait for its result. |
 | `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |
 | `OLLAMA_TOOL_CALL_INVALID` | PickerMux could not validate the returned tool call. The fixed marker in the message identifies the failed check. |
@@ -296,6 +300,20 @@ An Ollama chat can continue with previous text messages. If a text-only route
 encounters actual tool history, start a new Ollama text chat. To use the tools
 offered by Codex, choose a native model or complete
 [Ollama tool certification](CONFIGURATION.md#ollama-tool-certification).
+
+## Ollama does not accept a screenshot
+
+For `OLLAMA_IMAGE_NOT_CERTIFIED`, use a local Ollama model that reports vision.
+Keep Ollama running, fully quit Codex, and choose **Certify models…** in the
+PickerMux menu. Reopen Codex after the image check passes to load the updated
+picker. After an Ollama version, model, or context change, refresh and certify
+again if the image certification no longer matches.
+
+For `OLLAMA_IMAGE_UNSUPPORTED`, attach a PNG, JPEG, or WebP directly in the
+Codex composer. For `BODY_TOO_LARGE`, try a smaller image or a new chat with
+less history. If Ollama cannot compact history with attachments, start a
+new chat with the relevant screenshot and a short recap.
+[Ollama image attachments](CONFIGURATION.md#ollama-image-attachments).
 
 ## Companion buttons appear unresponsive
 

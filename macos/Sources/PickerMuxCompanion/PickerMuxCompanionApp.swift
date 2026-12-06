@@ -83,6 +83,7 @@ final class CompanionController: ObservableObject {
   private let versionOverride: String?
   private let integrationConfirmation: (@MainActor (IntegrationReview) async -> Bool)?
   private let lmStudioSetupConfirmation: (@MainActor (LMStudioSetupReview) async -> Bool)?
+  private let presentThinkingWindow: @MainActor (NSWindow) -> Void
   private var backendUpgradePrompt = BackendUpgradePrompt()
   private var polling: Task<Void, Never>?
   private var ollamaLivePolling: Task<Void, Never>?
@@ -93,6 +94,7 @@ final class CompanionController: ObservableObject {
   private var pendingManualChecks = 0
   private var configWindow: NSWindow?
   private var helpWindow: NSWindow?
+  private var ollamaThinkingWindow: OllamaThinkingWindow?
   private var confirmationWindow: ActionConfirmationWindow?
   private var lastTransition: String?
   private lazy var removal: CompanionRemovalCoordinator = {
@@ -160,11 +162,16 @@ final class CompanionController: ObservableObject {
 
   init(pollingEnabled: Bool = true, client: PickerMuxClient = PickerMuxClient(), appVersion: String? = nil,
        integrationConfirmation: (@MainActor (IntegrationReview) async -> Bool)? = nil,
-       lmStudioSetupConfirmation: (@MainActor (LMStudioSetupReview) async -> Bool)? = nil) {
+       lmStudioSetupConfirmation: (@MainActor (LMStudioSetupReview) async -> Bool)? = nil,
+       presentThinkingWindow: @escaping @MainActor (NSWindow) -> Void = { window in
+         NSApplication.shared.activate(ignoringOtherApps: true)
+         window.makeKeyAndOrderFront(nil)
+       }) {
     self.client = client
     versionOverride = appVersion
     self.integrationConfirmation = integrationConfirmation
     self.lmStudioSetupConfirmation = lmStudioSetupConfirmation
+    self.presentThinkingWindow = presentThinkingWindow
     if pollingEnabled { startPolling() }
   }
 
@@ -184,7 +191,7 @@ final class CompanionController: ObservableObject {
   }
 
   var displaysOllamaActivity: Bool {
-    ollamaLiveBackendIdentity != nil && (snapshot?.localProviderKind == .ollama || hasOllamaLiveConnection)
+    eligibleOllamaBackendIdentity != nil && (snapshot?.localProviderKind == .ollama || hasOllamaLiveConnection)
   }
 
   func setMenuVisible(_ visible: Bool) {
@@ -196,34 +203,52 @@ final class CompanionController: ObservableObject {
   func setOllamaThinkingShown(_ shown: Bool) {
     guard shown != showsOllamaThinking,
           !shown || (ollamaLiveBackendIdentity != nil && hasOllamaLiveConnection) else { return }
-    showsOllamaThinking = shown
-    if !shown { ollamaLiveProgress = nil }
+    if shown {
+      let viewer = OllamaThinkingWindow(controller: self) { [weak self] in
+        self?.setOllamaThinkingShown(false)
+      }
+      ollamaThinkingWindow = viewer
+      showsOllamaThinking = true
+      presentThinkingWindow(viewer.window)
+    } else {
+      dismissOllamaThinking()
+    }
     ollamaLivePolling?.cancel()
     updateOllamaLivePolling()
   }
 
-  private var visibleOllamaBackendIdentity: String? {
-    guard menuVisible, activityAllowed, busy == nil, let snapshot, snapshot.supportsOllamaLive,
+  private func dismissOllamaThinking() {
+    showsOllamaThinking = false
+    ollamaLiveProgress = nil
+    ollamaThinkingWindow?.dismiss()
+    ollamaThinkingWindow = nil
+  }
+
+  private var eligibleOllamaBackendIdentity: String? {
+    guard activityAllowed, busy == nil, let snapshot, snapshot.supportsOllamaLive,
           snapshot.state == "ready", snapshot.integration.status == "pickermux" else { return nil }
     return [snapshot.version, snapshot.localProviderKind?.rawValue ?? ""].joined(separator: ":")
   }
 
+  private var observedOllamaBackendIdentity: String? {
+    menuVisible || showsOllamaThinking ? eligibleOllamaBackendIdentity : nil
+  }
+
   private func updateOllamaLivePolling() {
-    let backendIdentity = visibleOllamaBackendIdentity
-    if ollamaLiveBackendIdentity != backendIdentity {
-      ollamaLiveBackendIdentity = backendIdentity
+    if ollamaLiveBackendIdentity != observedOllamaBackendIdentity {
       hasOllamaLiveConnection = false
       ollamaLivePolling?.cancel()
-      if ollamaLiveProgress != nil { ollamaLiveProgress = nil }
-      if showsOllamaThinking { showsOllamaThinking = false }
+      if showsOllamaThinking { dismissOllamaThinking() }
+      else if ollamaLiveProgress != nil { ollamaLiveProgress = nil }
+      ollamaLiveBackendIdentity = observedOllamaBackendIdentity
     }
-    guard backendIdentity != nil, ollamaLivePolling == nil else { return }
+    guard ollamaLiveBackendIdentity != nil, ollamaLivePolling == nil else { return }
     ollamaLivePolling = Task { [weak self] in await self?.pollOllamaLive() }
   }
 
   private func pollOllamaLive() async {
     var thinkingLeaseRequested = false
-    while !Task.isCancelled && visibleOllamaBackendIdentity != nil {
+    while !Task.isCancelled && observedOllamaBackendIdentity != nil {
       let showThinking = showsOllamaThinking
       thinkingLeaseRequested = thinkingLeaseRequested || showThinking
       let progress = try? await client.ollamaProgress(showThinking: showThinking)

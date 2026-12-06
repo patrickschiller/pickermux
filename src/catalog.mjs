@@ -1,5 +1,5 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
-import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { supportsOllamaTools, supportsOllamaVision } from "./ollama-capabilities.mjs";
 import {
   OLLAMA_BOOLEAN_THINKING_DESCRIPTION,
   OLLAMA_PLAIN_THINKING,
@@ -37,10 +37,13 @@ export const CODEX_CONTEXT_HIGH_RISK_BELOW_TOKENS = 24_576;
 export const CODEX_CONTEXT_RECOMMENDED_TOKENS = 32_768;
 export const MODEL_DEFAULT_REASONING_DESCRIPTION =
   "Uses the model's loaded reasoning setting";
-export const TEXT_ONLY_MODEL_INSTRUCTIONS =
-  "You are a text-only assistant in Codex Desktop. Answer the user's request " +
-  "directly and accurately. You cannot use tools or inspect workspace files " +
+const MODEL_WITHOUT_TOOLS_INSTRUCTIONS =
+  "Answer the user's request directly and accurately. You cannot use tools or inspect workspace files " +
   "unless their contents are included in the conversation.";
+export const TEXT_ONLY_MODEL_INSTRUCTIONS =
+  "You are a text-only assistant in Codex Desktop. " + MODEL_WITHOUT_TOOLS_INSTRUCTIONS;
+const IMAGE_INPUT_MODEL_INSTRUCTIONS =
+  "You are an assistant in Codex Desktop. You can inspect image attachments. " + MODEL_WITHOUT_TOOLS_INSTRUCTIONS;
 export const SANDBOX_RECOVERY_INSTRUCTIONS =
   "Local command permissions: Codex owns the execution sandbox and approval decisions. " +
   "A permission denial or blocked service connection can make installed tools appear unavailable. " +
@@ -382,6 +385,7 @@ function validateDiscoveredModel(model, index, seen) {
     upstreamId: model.upstreamId,
     providerBaseUrl: model.providerBaseUrl,
     ollamaThinkByEffort: model.ollamaThinkByEffort,
+    ollamaVision: model.ollamaVision,
     capabilities: model.capabilities,
     reasoningEffort,
     reasoningEfforts,
@@ -425,11 +429,14 @@ function catalogEntry(
   priority,
   certifiedForTools = false,
   certifiedForEfficientFidelity = false,
+  certifiedForVision = false,
 ) {
   const entry = cloneJson(donor);
   const mlx = model.providerKind === "mlx-chat-completions" ||
     model.source === "mlx-chat-completions";
   const ollama = model.providerKind === "ollama-chat" || model.source === "ollama-chat";
+  const imageInput = certifiedForVision && model.providerKind === "ollama-chat" &&
+    supportsOllamaVision(model.ollamaVision) && normalizeOllamaThinkProfile(model) !== undefined;
   if (
     mlx || ollama || model.providerKind === "lmstudio-responses" ||
     LM_STUDIO_MODEL_SOURCES.has(model.source)
@@ -507,7 +514,7 @@ function catalogEntry(
   // Codex's direct unified-exec tool surface.
   entry.tool_mode = certifiedForTools ? "direct" : null;
   entry.shell_type = certifiedForTools ? "unified_exec" : "disabled";
-  entry.input_modalities = ["text"];
+  entry.input_modalities = imageInput ? ["text", "image"] : ["text"];
   entry.supports_image_detail_original = false;
   // Codex keeps ownership of search, execution and approval. This flag is
   // granted only by the additional model-bound Tool Search probe; a legacy
@@ -546,11 +553,12 @@ function catalogEntry(
     // fields cannot silently re-enable bootstrap context on a local model.
     // Keep the canonical and legacy instruction fields aligned because Codex
     // versions consume one or the other when loading model metadata.
+    const instructions = imageInput ? IMAGE_INPUT_MODEL_INSTRUCTIONS : TEXT_ONLY_MODEL_INSTRUCTIONS;
     entry.model_messages = {
-      instructions_template: TEXT_ONLY_MODEL_INSTRUCTIONS,
+      instructions_template: instructions,
       instructions_variables: null,
     };
-    entry.base_instructions = TEXT_ONLY_MODEL_INSTRUCTIONS;
+    entry.base_instructions = instructions;
   } else if (mlx && certifiedForTools) {
     // A bounded local context cannot fit the native donor's full agent profile.
     entry.model_messages = {
@@ -614,6 +622,7 @@ export function buildCodexCatalog({
   donorSlug,
   certifiedModelSlugs = [],
   efficientFidelityModelSlugs = [],
+  visionModelSlugs = [],
 } = {}) {
   if (!Array.isArray(discoveredModels) || discoveredModels.length === 0) {
     throw new Error("At least one discovered LM Studio model is required");
@@ -622,6 +631,7 @@ export function buildCodexCatalog({
   const donor = selectDonor(bundledCatalog, donorSlug);
   const certified = new Set(certifiedModelSlugs);
   const efficientFidelity = new Set(efficientFidelityModelSlugs);
+  const vision = new Set(visionModelSlugs);
   for (const slug of efficientFidelity) {
     if (!certified.has(slug)) {
       throw new Error(
@@ -637,6 +647,7 @@ export function buildCodexCatalog({
       index + 1,
       certified.has(model.id),
       efficientFidelity.has(model.id),
+      vision.has(model.id),
     ),
   );
 
@@ -655,6 +666,7 @@ export function buildMixedCodexCatalog({
   donorSlug,
   certifiedModelSlugs = [],
   efficientFidelityModelSlugs = [],
+  visionModelSlugs = [],
 } = {}) {
   if (!isPlainObject(nativeCatalog) || !Array.isArray(nativeCatalog.models)) {
     throw new Error("nativeCatalog must contain a models array");
@@ -678,6 +690,7 @@ export function buildMixedCodexCatalog({
     donorSlug,
     certifiedModelSlugs,
     efficientFidelityModelSlugs,
+    visionModelSlugs,
   });
   const maximumPriority = nativeCatalog.models.reduce(
     (maximum, model) =>

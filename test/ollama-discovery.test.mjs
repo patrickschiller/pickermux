@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { validateBridgeConfig } from "../src/bridge-config.mjs";
 import { discoverBridgeModels } from "../src/bridge-discovery.mjs";
 import { buildBridgeStartupRegistry } from "../src/bridge-startup.mjs";
 import { buildMixedCodexCatalog } from "../src/catalog.mjs";
+import { syncBridgeCatalog } from "../src/catalog-sync.mjs";
+import { certificationSubjectForModel } from "../src/certification-runner.mjs";
+import { recordPassedOllamaVisionCertification } from "../src/model-certification.mjs";
 import { OLLAMA_TOOL_PROTOCOL } from "../src/ollama-capabilities.mjs";
-import { verifyOllamaToolServer } from "../src/ollama-discovery.mjs";
+import { verifyOllamaModelServer } from "../src/ollama-discovery.mjs";
 
 const upstreamId = "publisher/gemma3:4b";
 const model = {
@@ -188,7 +194,7 @@ async function discoverThinking(show) {
   })).models[0];
 }
 
-function thinkingCatalog(discovered) {
+function thinkingCatalog(discovered, options = {}) {
   return buildMixedCodexCatalog({
     bundledCatalog: { models: [{
       slug: "gpt-5.4-mini",
@@ -199,6 +205,7 @@ function thinkingCatalog(discovered) {
     discoveredModels: [discovered],
     certifiedModelSlugs: [model.slug],
     efficientFidelityModelSlugs: [model.slug],
+    ...options,
   });
 }
 
@@ -241,6 +248,150 @@ test("Ollama tools require a reviewed server and show success for the exact immu
   }
 });
 
+const visionDetails = { ...details, capabilities: ["completion", "vision", "thinking"] };
+const visionVersion = { version: "0.40.18" };
+const visionDigest = "c".repeat(64);
+const visionTags = { models: [{ ...inventory, digest: visionDigest }] };
+const visionIdentity = {
+  ollamaModelDigest: `sha256:${visionDigest}`, ollamaVersion: visionVersion.version,
+};
+
+async function visionDiscovery(options = {}, config = configFor()) {
+  const { fetchImpl, updates } = fetchFixture({
+    version: visionVersion, tags: visionTags, show: visionDetails, ...options,
+  });
+  const discovery = await discoverBridgeModels({ config, fetchImpl, credentialResolver: noCredential });
+  return { discovery, updates };
+}
+
+test("requires local vision metadata on the tagged model and its exact digest before probing", async (t) => {
+  const { discovery, updates } = await visionDiscovery();
+  assert.deepEqual(discovery.models[0].ollamaVision, visionIdentity);
+  assert.deepEqual(discovery.models[0].capabilities, {});
+  assert.deepEqual(updates.at(-1), [
+    "/api/show", "POST", { model: `sha256:${visionDigest}:local` },
+  ]);
+  for (const [label, overrides] of [
+    ["old server", { version: { version: "0.40.17" } }],
+    ["missing digest", { tags: { models: [inventory] } }],
+    ["malformed digest", { tags: { models: [{ ...inventory, digest: "c".repeat(63) }] } }],
+    ["digest lookup failure", { pinnedShow: new Response("private-data", { status: 404 }) }],
+    ["missing pinned vision", { pinnedShow: { ...visionDetails, capabilities: ["completion"] } }],
+    ["missing tagged vision", { show: { ...visionDetails, capabilities: ["completion"] }, pinnedShow: visionDetails }],
+    ["remote pinned model", { pinnedShow: { ...visionDetails, remote_host: "https://example.invalid" } }],
+    ["unverified pinned context", { pinnedShow: { ...visionDetails, model_info: {} } }],
+  ]) {
+    await t.test(label, async () => {
+      const { discovery: rejected } = await visionDiscovery(overrides);
+      assert.equal(rejected.models[0].ollamaVision, undefined);
+      assert.deepEqual(rejected.models[0].capabilities, {});
+    });
+  }
+});
+
+test("publishes Ollama image input only after independent certification", async () => {
+  const { discovery } = await visionDiscovery();
+  const discovered = discovery.models[0];
+  const text = thinkingCatalog(discovered).models[1];
+  const image = thinkingCatalog(discovered, { visionModelSlugs: [model.slug] }).models[1];
+  assert.deepEqual(text.input_modalities, ["text"]);
+  assert.deepEqual(image.input_modalities, ["text", "image"]);
+  assert.equal(image.comp_hash, text.comp_hash);
+  assert.equal(image.supports_image_detail_original, false);
+  assert.match(image.base_instructions, /inspect image attachments/u);
+  assert.equal(image.base_instructions, image.model_messages.instructions_template);
+  assert.equal(image.tool_mode, null);
+  assert.equal(image.shell_type, "disabled");
+  assert.equal(image.supports_search_tool, false);
+  assert.doesNotMatch(JSON.stringify(image), new RegExp(visionDigest, "u"));
+  for (const candidate of [
+    { ...discovered, ollamaVision: undefined },
+    { ...discovered, ollamaVision: { ...visionIdentity, ollamaVersion: "0.40.17" } },
+    { ...discovered, providerKind: "lmstudio-responses" },
+  ]) {
+    const catalog = thinkingCatalog(candidate, { visionModelSlugs: [model.slug] });
+    assert.deepEqual(catalog.models[1].input_modalities, ["text"]);
+  }
+});
+
+test("startup permits only pinned vision probes until catalog and live certification agree", async (t) => {
+  const config = configFor();
+  const { discovery } = await visionDiscovery({}, config);
+  const discovered = discovery.models[0];
+  const certified = thinkingCatalog(discovered, { visionModelSlugs: [model.slug] });
+  const conservative = thinkingCatalog(discovered);
+  const directory = await mkdtemp(path.join(tmpdir(), "pickermux-vision-startup-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const certificationPath = path.join(directory, "certifications.json");
+  const codexClientVersion = "0.171.0";
+  function record(model) {
+    const subject = certificationSubjectForModel({ config, model, codexClientVersion });
+    return recordPassedOllamaVisionCertification(certificationPath, subject, { vision: true });
+  }
+  async function startup({ catalog = certified, live = discovered } = {}) {
+    const registry = await buildBridgeStartupRegistry({
+      config, mixedCatalog: catalog, codexClientVersion, certificationPath,
+    }, {
+      discoverImpl: async () => ({ models: [live] }),
+    });
+    return registry.resolve(model.slug);
+  }
+
+  const wireModel = `sha256:${visionDigest}:local`;
+  const probe = await startup();
+  assert.equal(probe.ollamaVisionWireModel, wireModel);
+  assert.equal(probe.ollamaVisionCertificationFingerprint, undefined);
+  const receipt = await record(discovered);
+  const route = await startup();
+  assert.equal(route.toolsEnabled, false);
+  assert.equal(route.ollamaWireModel, undefined);
+  assert.equal(route.ollamaVisionWireModel, wireModel);
+  assert.deepEqual(route.ollamaVision, visionIdentity);
+  assert.equal(Object.isFrozen(route.ollamaVision), true);
+  assert.equal(route.ollamaVisionCertificationFingerprint, receipt.fingerprint);
+
+  const changedProfile = {
+    ...discovered,
+    reasoningEffort: "high",
+    reasoningEfforts: ["none", "high"],
+    ollamaThinkByEffort: { none: false, high: true },
+  };
+  assert.equal((await startup({ catalog: conservative })).ollamaVisionCertificationFingerprint, undefined);
+  const changedDigest = `sha256:${"d".repeat(64)}`;
+  const staleDigest = await startup({
+    live: { ...discovered, ollamaVision: { ...visionIdentity, ollamaModelDigest: changedDigest } },
+  });
+  assert.equal(staleDigest.ollamaVisionWireModel, changedDigest + ":local");
+  assert.equal(staleDigest.ollamaVisionCertificationFingerprint, undefined);
+  await record(changedProfile);
+  assert.equal((await startup({ live: changedProfile })).ollamaVisionCertificationFingerprint, undefined);
+  const offline = (await offlineThinkingRegistry(certified)).resolve(model.slug);
+  assert.equal(offline.ollamaVisionWireModel, undefined);
+  assert.equal(offline.ollamaVisionCertificationFingerprint, undefined);
+});
+
+test("catalog synchronization publishes and removes vision with the current exact grant", async () => {
+  const config = configFor();
+  const { discovery } = await visionDiscovery({}, config);
+  const initialCatalog = thinkingCatalog(discovery.models[0]);
+  let published;
+  const registryController = { replace(registry) { published = registry; } };
+  async function sync(currentCatalog, visionModelSlugs) {
+    return syncBridgeCatalog({
+      config, currentCatalog, registryController, codexClientVersion: "0.171.0",
+      discoverImpl: async () => discovery,
+      certificationResolver: async () => ({ certifiedModelSlugs: [], efficientFidelityModelSlugs: [], visionModelSlugs }),
+      writeImpl: async (_path, catalog) => { assert.notDeepEqual(catalog, currentCatalog); },
+    });
+  }
+  const added = await sync(initialCatalog, [model.slug]);
+  assert.deepEqual(added.catalog.models[1].input_modalities, ["text", "image"]);
+  assert.ok(published.resolve(model.slug).ollamaVisionCertificationFingerprint);
+  const removed = await sync(added.catalog, []);
+  assert.deepEqual(removed.catalog.models[1].input_modalities, ["text"]);
+  assert.equal(published.resolve(model.slug).ollamaVisionCertificationFingerprint, undefined);
+});
+
 test("Ollama Direct startup requires a current live identity and matching grant, with Tool Search disabled", async () => {
   const config = configFor();
   const digest = "b".repeat(64);
@@ -279,7 +430,7 @@ test("Ollama Direct startup requires a current live identity and matching grant,
   assert.equal(unavailableStore.resolve("gpt-5.4-mini").kind, "native-openai");
 });
 
-test("Ollama tool traffic verifies the same runtime version before inference", async () => {
+test("Ollama pinned traffic verifies the same runtime version before inference", async () => {
   for (const runtimeVersion of ["0.40.18", "0.40.19", null]) {
     const fetchImpl = async (url, request) => {
       assert.equal(url, provider.baseUrl + "/api/version");
@@ -287,7 +438,7 @@ test("Ollama tool traffic verifies the same runtime version before inference", a
       assert.equal(request.method, "GET");
       return Response.json({ version: runtimeVersion });
     };
-    assert.equal(await verifyOllamaToolServer({
+    assert.equal(await verifyOllamaModelServer({
       baseUrl: provider.baseUrl, capabilities: { ollamaVersion: "0.40.18" }, fetchImpl,
     }), runtimeVersion === "0.40.18");
   }
