@@ -5,14 +5,16 @@ import path from "node:path";
 import test from "node:test";
 
 import { validateBridgeConfig } from "../src/bridge-config.mjs";
-import { certificationSubjectForModel } from "../src/certification-runner.mjs";
+import { certificationSubjectForModel, resolveModelCapabilitySlugs } from "../src/certification-runner.mjs";
 import { runCertificationTransaction } from "../src/cli.mjs";
 import {
   EFFICIENT_FIDELITY_CERTIFICATION_GATE,
   REQUIRED_CERTIFICATION_GATES,
   clearModelCertificationDeactivation,
   commitModelCertificationDeactivation,
+  evaluateOllamaVisionCertification,
   getModelCertificationStatus,
+  readCertificationStore,
   recordPassedCertification,
   recordPassedEfficientFidelityCertification,
   stageModelCertificationDeactivation,
@@ -149,6 +151,110 @@ test("explicit Ollama certification publishes only the model-bound Direct receip
   const receipt = await getModelCertificationStatus(setup.paths.certificationPath, modelSubject);
   assert.equal(receipt.status, "valid");
   assert.deepEqual(receipt.receipt.gates, allDirectGates());
+});
+
+test("explicit certification publishes independent Ollama vision and Direct outcomes", async (t) => {
+  for (const [name, runDirect, failDirect, failVision] of [
+    ["vision-only model", false, false, false],
+    ["dual-capability model", true, false, false],
+    ["vision passes when tools fail", true, true, false],
+    ["tools pass when vision fails", true, false, true],
+    ["both probes fail closed", true, true, true],
+  ]) {
+    await t.test(name, async (t) => {
+      const { setup, model } = await ollamaFixture(t);
+      model.ollamaVision = {
+        ollamaModelDigest: model.capabilities.ollamaModelDigest,
+        ollamaVersion: model.capabilities.ollamaVersion,
+      };
+      if (!runDirect) model.capabilities = {};
+      const modelSubject = subject(setup.config, model);
+      const getStore = () => readCertificationStore(setup.paths.certificationPath);
+      const transaction = runCertificationTransaction({ ...setup, targetModelIds: [model.id] }, {
+        refreshImpl: async () => ({ externalModels: [model], certificationPendingGateVersion: 1 }),
+        readCatalogImpl: async () => conservativeCatalog(model),
+        discoverImpl: async () => ({ models: [model] }),
+        clientVersionImpl: async () => CODEX_VERSION,
+        runModelCertificationImpl: async () => {
+          assert.ok(runDirect);
+          if (failDirect) throw new Error("untrusted-tool-details");
+          return allDirectGates();
+        },
+        runOllamaVisionCertificationImpl: async ({ model: candidate }) => {
+          assert.equal(candidate.ollamaVision.ollamaModelDigest, model.ollamaVision.ollamaModelDigest);
+          assert.equal(evaluateOllamaVisionCertification(await getStore(), modelSubject).status, "pending");
+          if (failVision) throw new Error("Vision probe failed");
+          return { vision: true };
+        },
+        runEfficientFidelityCertificationImpl: () => assert.fail("Ollama has no Efficient Fidelity probe"),
+      });
+      if (failDirect && failVision) {
+        await assert.rejects(transaction, /Vision probe failed/u);
+      } else {
+        const { certified: [entry] } = await transaction;
+        assert.equal(entry.vision, failVision ? "probe-failed" : "enabled");
+        assert.equal(entry.direct, failDirect ? "probe-failed" : runDirect ? "enabled" : "not-applicable");
+        assert.doesNotMatch(JSON.stringify(entry), /untrusted-tool-details/u);
+      }
+      const capabilities = await resolveModelCapabilitySlugs({
+        config: setup.config,
+        codexClientVersion: CODEX_VERSION,
+        models: [model],
+        storePath: setup.paths.certificationPath,
+      });
+      assert.deepEqual(capabilities.visionModelSlugs, failVision ? [] : [model.id]);
+      assert.deepEqual(capabilities.certifiedModelSlugs, runDirect && !failDirect ? [model.id] : []);
+    });
+  }
+});
+
+test("certification keeps a stale vision catalog or changed vision identity from reaching probes", async (t) => {
+  for (const staleCatalog of [false, true]) {
+    await t.test(staleCatalog ? "stale catalog" : "changed identity", async (t) => {
+      const { setup, model } = await ollamaFixture(t);
+      model.ollamaVision = {
+        ollamaModelDigest: model.capabilities.ollamaModelDigest,
+        ollamaVersion: model.capabilities.ollamaVersion,
+      };
+      const catalog = conservativeCatalog(model);
+      if (staleCatalog) catalog.models[0].input_modalities = ["text", "image"];
+      const changed = { ...model, ollamaVision: { ...model.ollamaVision, ollamaVersion: "0.40.19" } };
+      await assert.rejects(runCertificationTransaction({ ...setup, targetModelIds: [model.id] }, {
+        refreshImpl: async () => ({ externalModels: [model], certificationPendingGateVersion: 1 }),
+        readCatalogImpl: async () => catalog,
+        discoverImpl: async () => ({ models: [changed] }),
+        clientVersionImpl: async () => CODEX_VERSION,
+        runModelCertificationImpl: () => assert.fail("unvalidated model must never send a tool probe"),
+        runOllamaVisionCertificationImpl: () => assert.fail("unvalidated model must never send an image probe"),
+      }), staleCatalog ? /was not published conservatively/u : /changed during certification/u);
+    });
+  }
+});
+
+test("failure to store both Ollama outcomes retains a conservative route", async (t) => {
+  const { setup, model } = await ollamaFixture(t);
+  model.ollamaVision = {
+    ollamaModelDigest: model.capabilities.ollamaModelDigest,
+    ollamaVersion: model.capabilities.ollamaVersion,
+  };
+  const modelSubject = subject(setup.config, model);
+  const refreshStatuses = [];
+  await assert.rejects(runCertificationTransaction({ ...setup, targetModelIds: [model.id] }, {
+    async refreshImpl() {
+      const store = await readCertificationStore(setup.paths.certificationPath);
+      refreshStatuses.push(evaluateOllamaVisionCertification(store, modelSubject).status);
+      return { externalModels: [model], certificationPendingGateVersion: 1 };
+    },
+    readCatalogImpl: async () => conservativeCatalog(model),
+    discoverImpl: async () => ({ models: [model] }),
+    clientVersionImpl: async () => CODEX_VERSION,
+    runModelCertificationImpl: async () => allDirectGates(),
+    runOllamaVisionCertificationImpl: async () => ({ vision: false }),
+  }), /exactly vision=true/u);
+  assert.deepEqual(refreshStatuses, ["missing", "pending", "pending"]);
+  const store = await readCertificationStore(setup.paths.certificationPath);
+  assert.equal(evaluateOllamaVisionCertification(store, modelSubject).status, "missing");
+  assert.equal((await getModelCertificationStatus(setup.paths.certificationPath, modelSubject)).status, "missing");
 });
 
 test("pending Ollama recovery clears the old grant after the exact route is published as text only", async (t) => {

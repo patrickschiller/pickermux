@@ -82,7 +82,8 @@ async function harness(t, {
     if (request.method === "GET" && request.url === "/api/version") {
       ollamaVersionChecks += 1;
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ version: ollamaVersion }));
+      const version = typeof ollamaVersion === "function" ? ollamaVersion(ollamaVersionChecks) : ollamaVersion;
+      response.end(JSON.stringify({ version }));
       return;
     }
     const chunks = [];
@@ -161,6 +162,21 @@ const OLLAMA_SAMPLE = { inputTokens: 15, outputTokens: 8, totalTokens: 23 };
 const OLLAMA_TOOL_DIGEST = "sha256:" + "a".repeat(64);
 const OLLAMA_PINNED_MODEL = OLLAMA_TOOL_DIGEST + ":local";
 const OLLAMA_DIRECT_FINGERPRINT = "sha256:" + "b".repeat(64);
+const OLLAMA_VISION_FINGERPRINT = "sha256:" + "c".repeat(64);
+const OLLAMA_VISION_ROUTE = {
+  ollamaVisionCertificationFingerprint: OLLAMA_VISION_FINGERPRINT,
+  ollamaVisionWireModel: OLLAMA_PINNED_MODEL,
+  ollamaVision: { ollamaVersion: "0.40.18", ollamaModelDigest: OLLAMA_TOOL_DIGEST },
+};
+const IMAGE_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
+const IMAGE_TURN = { type: "message", role: "user", content: [
+  { type: "input_text", text: "Describe this screenshot. " },
+  { type: "input_text", text: '<image name=[Image #1] path="/private-attachment-canary.png">' },
+  { type: "input_image", image_url: "data:image/png;base64," + IMAGE_PNG, detail: "auto" },
+  { type: "input_text", text: "</image>" },
+], internal_chat_message_metadata_passthrough: { content_item_kinds: [
+  "user.text", "user.text", "user.image", "user.text",
+] } };
 const OLLAMA_CERTIFIED_ROUTE = {
   toolsEnabled: true,
   ollamaCertificationFingerprint: OLLAMA_DIRECT_FINGERPRINT,
@@ -187,6 +203,15 @@ function ollamaTerminal(content = "", overrides = {}) {
 
 function ndjson(...values) {
   return values.map((value) => JSON.stringify(value) + "\n").join("");
+}
+
+function unadvertisedOllamaCall() {
+  return ollamaTerminal("", {
+    model: OLLAMA_PINNED_MODEL,
+    message: { role: "assistant", content: "", tool_calls: [{
+      function: { index: 0, name: "private-unadvertised-canary", arguments: { path: "private-argument-canary" } },
+    }] },
+  });
 }
 
 function codexPageContext(overrides = {}) {
@@ -499,6 +524,214 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
 });
 
+test("Ollama retries an unadvertised optional call before output and publishes only the replacement", async (t) => {
+  const proxy = await harness(t, {
+    ollamaOverrides: {
+      ...OLLAMA_CERTIFIED_ROUTE,
+      reasoningEffort: "none", reasoningEfforts: ["none", "high"],
+      ollamaThinkByEffort: { none: false, high: true },
+    },
+    ollamaVersion: "0.40.18",
+  });
+  const tools = [{ type: "namespace", name: "workspace", tools: [{
+    type: "function", name: "read_version", parameters: { type: "object", properties: {} },
+  }] }];
+  const call = (index, name, filename) => ({
+    id: `provider-call-canary-${index}`, function: { index, name, arguments: { filename } },
+  });
+  for (const [stream, tool_choice] of [[true, "auto"], [false, undefined]]) {
+    const reply = (response, calls, counts = {}) => {
+      response.writeHead(200, { "content-type": stream ? "application/x-ndjson" : "application/json" });
+      response.end(ndjson(ollamaTerminal("", {
+        model: OLLAMA_PINNED_MODEL, ...counts,
+        message: { role: "assistant", content: "", tool_calls: calls },
+      })));
+    };
+    proxy.fixtures.push((response, { body }) => {
+      const offered = body.tools[0].function.name;
+      const rejected = call(stream ? 1 : 0, "private-unadvertised-canary", "rejected-argument-canary");
+      reply(response, stream ? [call(0, offered, "discarded-argument-canary"), rejected] : [rejected], {
+        prompt_eval_count: 111, eval_count: 55, eval_duration: 900_000_000,
+      });
+    }, (response, { body }) => reply(response, [call(0, body.tools[0].function.name, "package.json")]));
+
+    const before = proxy.upstreamRequests.length;
+    const result = await proxy.send({
+      model: OLLAMA_SLUG, stream, tools, tool_choice, parallel_tool_calls: false,
+      instructions: "Use the version file.", reasoning: { effort: "high" }, max_output_tokens: 300,
+    }, { headers: { authorization: "Bearer native-secret-canary", cookie: "native-cookie-canary" } });
+    assert.equal(result.status, 200);
+    const text = result.body.toString();
+    let projected;
+    if (stream) {
+      const events = text.split("\n").filter((line) => line.startsWith("data: "))
+        .map((line) => JSON.parse(line.slice(6)));
+      assert.equal(events.at(-1).type, "response.completed");
+      assert.equal(events.filter(({ type }) => type === "response.created").length, 1);
+      assert.equal(events.filter(({ type }) => type === "response.output_item.added").length, 1);
+      projected = events.at(-1).response;
+    } else {
+      projected = JSON.parse(text);
+    }
+    assert.equal(projected.status, "completed");
+    assert.equal(projected.output.length, 1);
+    const [item] = projected.output;
+    assert.equal(item.type, "function_call");
+    assert.equal(item.name, "read_version");
+    assert.equal(item.namespace, "workspace");
+    assert.deepEqual(JSON.parse(item.arguments), { filename: "package.json" });
+    assert.equal(projected.usage.total_tokens, OLLAMA_SAMPLE.totalTokens);
+    assert.doesNotMatch(text, /canary|sha256:/u);
+
+    assert.equal(proxy.upstreamRequests.length, before + 2);
+    const [original, retry] = proxy.upstreamRequests.slice(before);
+    const { messages: originalMessages, ...originalSettings } = original.body;
+    const { messages: retryMessages, ...retrySettings } = retry.body;
+    assert.deepEqual(retrySettings, originalSettings);
+    assert.equal(retrySettings.model, OLLAMA_PINNED_MODEL);
+    assert.equal(retrySettings.think, true);
+    assert.deepEqual(retryMessages.slice(1), originalMessages.slice(1));
+    assert.equal(retryMessages[0].role, "system");
+    assert.match(retryMessages[0].content, /Use the version file\./u);
+    assert.notEqual(retryMessages[0].content, originalMessages[0].content);
+    assert.match(retryMessages[0].content, /\bexact\b/iu);
+    assert.equal(retry.path, original.path);
+    assert.equal(retry.headers["content-length"], String(Buffer.byteLength(JSON.stringify(retry.body))));
+    assert.doesNotMatch(JSON.stringify([original, retry]), /canary/u);
+  }
+  assert.deepEqual(proxy.credentialRequests, []);
+  const [usage] = (await proxy.health()).providers;
+  assert.equal(usage.requests, 2);
+  assert.equal(usage.unavailableRequests, 0);
+  assert.deepEqual(usage.totals, { inputTokens: 30, outputTokens: 16, totalTokens: 46 });
+  assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
+});
+
+test("Ollama still rejects strict and repeated unadvertised calls", async (t) => {
+  const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
+  const tools = [{ type: "function", name: "read_version", parameters: { type: "object", properties: {} } }];
+  const unadvertised = { body: JSON.stringify(unadvertisedOllamaCall()) };
+  for (const [tool_choice, headers, attempts] of [
+    ["required", {}, 1],
+    [{ type: "function", name: "read_version" }, {}, 1],
+    ["auto", { [CERTIFICATION_HEADER]: INSTANCE }, 1],
+    ["auto", {}, 2],
+  ]) {
+    const before = proxy.upstreamRequests.length;
+    proxy.fixtures.push(...Array(attempts).fill(unadvertised));
+    const result = await proxy.send({ model: OLLAMA_SLUG, tools, tool_choice }, { headers });
+    assert.equal(result.status, 502);
+    assert.equal(JSON.parse(result.body).error.code, "OLLAMA_TOOL_CALL_NOT_ADVERTISED");
+    assert.doesNotMatch(result.body.toString(), /canary|function_call/u);
+    assert.equal(proxy.upstreamRequests.length, before + attempts);
+    assert.equal(proxy.fixtures.length, 0);
+  }
+  const [usage] = (await proxy.health()).providers;
+  assert.equal(usage.requests, 3);
+  assert.equal(usage.unavailableRequests, 3);
+  assert.deepEqual(usage.totals, { inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+});
+
+test("Ollama rechecks the certified version before retrying an unadvertised tool", async (t) => {
+  const proxy = await harness(t, {
+    ollamaOverrides: OLLAMA_CERTIFIED_ROUTE,
+    ollamaVersion: (check) => check === 1 ? "0.40.18" : "0.40.19",
+  });
+  proxy.fixtures.push({ body: JSON.stringify(unadvertisedOllamaCall()) });
+  const result = await proxy.send({
+    model: OLLAMA_SLUG, tools: [{ type: "function", name: "read_version", parameters: { type: "object" } }],
+  });
+  assert.equal(result.status, 503);
+  assert.equal(JSON.parse(result.body).error.code, "OLLAMA_TOOL_IDENTITY_CHANGED");
+  assert.doesNotMatch(result.body.toString(), /canary/u);
+  assert.equal(proxy.ollamaVersionChecks, 2);
+  assert.equal(proxy.upstreamRequests.length, 1);
+  const [usage] = (await proxy.health()).providers;
+  assert.equal(usage.requests, 1);
+  assert.equal(usage.unavailableRequests, 1);
+});
+
+test("Ollama retries an optional call with an attachment only under both current receipts", async (t) => {
+  for (const [label, revokedAt] of [
+    ["both receipts remain valid", undefined],
+    ["vision receipt revoked before rechecking identity", 2],
+    ["vision receipt revoked while rechecking identity", 3],
+  ]) {
+    await t.test(label, async (t) => {
+      const admissions = [];
+      const proxy = await harness(t, {
+        ollamaOverrides: { ...OLLAMA_CERTIFIED_ROUTE, ...OLLAMA_VISION_ROUTE },
+        ollamaVersion: "0.40.18",
+        gate: async (admission) => {
+          admissions.push(admission);
+          if (admissions.length === revokedAt) throw new Error("private-receipt-canary");
+        },
+      });
+      proxy.fixtures.push({ body: JSON.stringify(unadvertisedOllamaCall()) });
+      if (revokedAt === undefined) {
+        proxy.fixtures.push({ body: JSON.stringify(ollamaTerminal("A screenshot.", { model: OLLAMA_PINNED_MODEL })) });
+      }
+      const result = await proxy.send({
+        model: OLLAMA_SLUG, input: [IMAGE_TURN],
+        tools: [{ type: "function", name: "read_version", parameters: { type: "object" } }],
+      }, { headers: { authorization: "Bearer native-secret-canary", cookie: "native-cookie-canary" } });
+
+      assert.equal(admissions.length, revokedAt ?? 3);
+      for (const admission of admissions) assert.deepEqual(admission, {
+        publicModelId: OLLAMA_SLUG,
+        certificationRequest: false,
+        requiresDirectReceipt: true,
+        requiredDirectFingerprint: OLLAMA_DIRECT_FINGERPRINT,
+        requiresVisionReceipt: true,
+        requiredVisionFingerprint: OLLAMA_VISION_FINGERPRINT,
+        requiresEfficientFidelityReceipt: false,
+      });
+      assert.equal(proxy.ollamaVersionChecks, revokedAt === 2 ? 1 : 2);
+      assert.deepEqual(proxy.credentialRequests, []);
+      assert.doesNotMatch(result.body.toString(), /canary/u);
+      assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /canary/u);
+      if (revokedAt === undefined) {
+        assert.equal(result.status, 200);
+        assert.equal(JSON.parse(result.body).output[0].content[0].text, "A screenshot.");
+        assert.equal(proxy.upstreamRequests.length, 2);
+        const [original, retry] = proxy.upstreamRequests;
+        assert.equal(retry.path, "/api/chat");
+        assert.equal(retry.body.model, OLLAMA_PINNED_MODEL);
+        assert.deepEqual(retry.body.messages.slice(1), original.body.messages.slice(1));
+        assert.deepEqual(retry.body.messages.at(-1).images, [IMAGE_PNG]);
+      } else {
+        assert.equal(result.status, 503);
+        assert.equal(JSON.parse(result.body).error.code, "MODEL_CERTIFICATION_PENDING");
+        assert.equal(proxy.upstreamRequests.length, 1);
+      }
+    });
+  }
+});
+
+test("Ollama tool recovery shares the original generation deadline", async (t) => {
+  const proxy = await harness(t, {
+    ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18",
+    limits: { upstreamTotalTimeoutMs: 800 },
+  });
+  // Each response is within the budget by itself. Together they exceed it.
+  for (const body of [unadvertisedOllamaCall(), ollamaTerminal("Replacement", { model: OLLAMA_PINNED_MODEL })]) {
+    proxy.fixtures.push((response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      const timer = setTimeout(() => response.end(JSON.stringify(body)), 500);
+      response.once("close", () => clearTimeout(timer));
+    });
+  }
+  const result = await proxy.send({
+    model: OLLAMA_SLUG, tools: [{ type: "function", name: "read_version", parameters: { type: "object" } }],
+  });
+  assert.equal(result.status, 504);
+  assert.equal(JSON.parse(result.body).error.code, "UPSTREAM_TOTAL_TIMEOUT");
+  assert.equal(proxy.upstreamRequests.length, 2);
+  const [usage] = (await proxy.health()).providers;
+  assert.equal(usage.requests, 1);
+  assert.equal(usage.unavailableRequests, 1);
+});
+
 test("Ollama rejects an opaque prior compaction without contacting the provider", async (t) => {
   const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
   const user = { type: "message", role: "user", content: "Continue the task" };
@@ -556,12 +789,14 @@ test("Ollama returns only a fixed argument diagnostic when a stream fails before
     ["OLLAMA_TOOL_CALL_INVALID", /\(OLLAMA_TOOL_ARGUMENTS\)$/u],
     ["OLLAMA_GENERATION_FAILED", /retry$/u],
   ]) {
+    const before = proxy.upstreamRequests.length;
     const response = await proxy.send(request);
     assert.equal(response.status, 502);
     const { error } = JSON.parse(response.body);
     assert.equal(error.code, code);
     assert.match(error.message, diagnostic);
     assert.doesNotMatch(response.body.toString(), /canary|function_call|response\.completed/u);
+    assert.equal(proxy.upstreamRequests.length, before + 1);
   }
 });
 
@@ -605,6 +840,7 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
     ["OLLAMA_STREAM_INCOMPLETE", []],
   ];
   for (const [code, tail, diagnostic, choice] of cases) {
+    const before = proxy.upstreamRequests.length;
     proxy.fixtures.push((response) => {
       response.writeHead(200, headers);
       response.write(ndjson(ollamaReply("Still checking. ", identity)));
@@ -619,6 +855,7 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
     assert.equal(error.code, code);
     if (diagnostic) assert.ok(error.message.includes(`(${diagnostic})`));
     assert.doesNotMatch(response.body.toString(), /canary|function_call|response\.completed/u);
+    assert.equal(proxy.upstreamRequests.length, before + 1);
     assert.deepEqual(JSON.parse((await proxy.live(false)).body).progress, { schemaVersion: 1, activeRequests: 0, request: null });
   }
 
@@ -752,6 +989,135 @@ test("Ollama rejects non-text and non-local routes without contacting the upstre
   assert.equal(JSON.parse(result.body).error.code, "OLLAMA_REQUEST_UNSUPPORTED");
   assert.deepEqual(invalid.upstreamRequests, []);
   assert.deepEqual(invalid.credentialRequests, []);
+});
+
+test("Ollama sends a screenshot only to the independently certified, pinned local model", async (t) => {
+  const admissions = [];
+  const proxy = await harness(t, {
+    ollamaOverrides: OLLAMA_VISION_ROUTE, ollamaVersion: "0.40.18",
+    gate: async (admission) => admissions.push(admission),
+  });
+  proxy.fixtures.push(
+    { body: JSON.stringify(ollamaTerminal("A screenshot.", { model: OLLAMA_PINNED_MODEL })) },
+    { body: JSON.stringify(ollamaTerminal("Text answer.")) },
+  );
+  const result = await proxy.send({
+    model: OLLAMA_SLUG, input: [IMAGE_TURN], include: ["message.input_image.image_url"],
+    metadata: { id: "private-metadata-canary" },
+  }, { headers: { authorization: "Bearer private-native-canary", cookie: "secret=private-cookie-canary" } });
+  assert.equal(result.status, 200);
+  assert.doesNotMatch(result.body.toString(), /iVBOR|canary/u);
+  assert.equal(JSON.parse(result.body).output[0].content[0].text, "A screenshot.");
+  assert.equal(proxy.ollamaVersionChecks, 1);
+  assert.equal(admissions[0].requiresVisionReceipt, true);
+  assert.equal(admissions[0].requiredVisionFingerprint, OLLAMA_VISION_FINGERPRINT);
+  assert.equal(admissions[0].requiresDirectReceipt, false);
+  assert.equal(proxy.upstreamRequests[0].path, "/api/chat");
+  assert.equal(proxy.upstreamRequests[0].body.model, OLLAMA_PINNED_MODEL);
+  assert.deepEqual(proxy.upstreamRequests[0].body.messages, [
+    { role: "user", content: "Describe this screenshot. [Image #1]", images: [IMAGE_PNG] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests[0]), /canary|image_url|include|tools/u);
+  assert.deepEqual(proxy.credentialRequests, []);
+  assert.equal((await proxy.send({ model: OLLAMA_SLUG, input: "Text only." })).status, 200);
+  assert.equal(admissions[1].requiresVisionReceipt, undefined);
+  assert.equal(proxy.ollamaVersionChecks, 1);
+  assert.equal(proxy.upstreamRequests[1].body.model, "gemma3:4b:local");
+});
+
+test("Ollama does not deliver images when receipt, payload, runtime, or compaction checks fail", async (t) => {
+  const body = { model: OLLAMA_SLUG, input: [IMAGE_TURN] };
+  const noReceipt = await harness(t, { ollamaOverrides: {
+    ...OLLAMA_VISION_ROUTE, ollamaVisionCertificationFingerprint: undefined,
+  } });
+  const stale = await harness(t, {
+    ollamaOverrides: OLLAMA_VISION_ROUTE,
+    gate: async ({ requiresVisionReceipt }) => {
+      if (requiresVisionReceipt) throw new Error("private-certificate-canary");
+    },
+  });
+  const changed = await harness(t, {
+    ollamaOverrides: OLLAMA_VISION_ROUTE, ollamaVersion: "0.40.19",
+  });
+  const invalidMedia = { ...IMAGE_TURN, content: [
+    { type: "input_image", image_url: "https://example.invalid/private-canary" },
+  ], internal_chat_message_metadata_passthrough: undefined };
+  for (const [proxy, request, status, code] of [
+    [noReceipt, body, 400, "OLLAMA_IMAGE_NOT_CERTIFIED"],
+    [stale, body, 503, "MODEL_CERTIFICATION_PENDING"],
+    [changed, { ...body, input: [invalidMedia] }, 400, "OLLAMA_IMAGE_UNSUPPORTED"],
+    [changed, { ...body, input: [IMAGE_TURN, { type: "compaction_trigger" }] }, 400,
+      "OLLAMA_IMAGE_COMPACTION_UNSUPPORTED"],
+    [changed, body, 503, "OLLAMA_VISION_IDENTITY_CHANGED"],
+  ]) {
+    const result = await proxy.send(request);
+    assert.equal(result.status, status);
+    assert.equal(JSON.parse(result.body).error.code, code);
+    assert.doesNotMatch(result.body.toString(), /iVBOR|canary/u);
+    assert.deepEqual(proxy.upstreamRequests, []);
+    assert.deepEqual(proxy.credentialRequests, []);
+  }
+  assert.equal(noReceipt.ollamaVersionChecks, 0);
+  assert.equal(stale.ollamaVersionChecks, 0);
+  assert.equal(changed.ollamaVersionChecks, 1);
+});
+
+test("An authorized Ollama image probe uses the pinned model without granting tool authority", async (t) => {
+  const admissions = [];
+  const proxy = await harness(t, {
+    ollamaOverrides: { ...OLLAMA_VISION_ROUTE, ollamaVisionCertificationFingerprint: undefined },
+    ollamaVersion: "0.40.18", gate: async (admission) => admissions.push(admission),
+  });
+  const body = { model: OLLAMA_SLUG, input: [IMAGE_TURN] };
+  const rejected = await proxy.send(body, { headers: { [CERTIFICATION_HEADER]: "forged-token" } });
+  assert.equal(JSON.parse(rejected.body).error.code, "OLLAMA_IMAGE_NOT_CERTIFIED");
+  const probe = { headers: { [CERTIFICATION_HEADER]: INSTANCE } };
+  const toolProbe = await proxy.send({ ...body, tools: [{ type: "function", name: "private-tool-canary" }] }, probe);
+  assert.equal(toolProbe.status, 400);
+  assert.deepEqual(proxy.upstreamRequests, []);
+  assert.equal(proxy.ollamaVersionChecks, 0);
+  proxy.fixtures.push({ body: JSON.stringify(ollamaTerminal("A screenshot.", { model: OLLAMA_PINNED_MODEL })) });
+  assert.equal((await proxy.send(body, probe)).status, 200);
+  assert.equal(admissions.at(-1).certificationRequest, true);
+  assert.equal(admissions.at(-1).requiresDirectReceipt, false);
+  assert.equal(admissions.at(-1).requiresVisionReceipt, undefined);
+  assert.equal(proxy.upstreamRequests[0].body.model, OLLAMA_PINNED_MODEL);
+  assert.equal(proxy.upstreamRequests[0].body.tools, undefined);
+  assert.deepEqual((await proxy.health()).providers, []);
+});
+
+test("Ollama requires both matching receipts for a streamed image request on a Direct route", async (t) => {
+  const admissions = [];
+  const ollamaOverrides = { ...OLLAMA_VISION_ROUTE, ...OLLAMA_CERTIFIED_ROUTE };
+  const proxy = await harness(t, {
+    ollamaOverrides, ollamaVersion: "0.40.18", gate: async (admission) => admissions.push(admission),
+  });
+  const tool = {
+    type: "function", name: "lookup",
+    parameters: { type: "object", properties: { item: { type: "string" } }, required: ["item"] },
+  };
+  const body = { model: OLLAMA_SLUG, input: [IMAGE_TURN], tools: [tool], tool_choice: "auto", stream: true };
+  proxy.fixtures.push({
+    headers: { "content-type": "application/x-ndjson" },
+    body: ndjson(ollamaTerminal("A screenshot.", { model: OLLAMA_PINNED_MODEL })),
+  });
+  const result = await proxy.send(body);
+  assert.equal(result.status, 200);
+  assert.match(result.body.toString(), /event: response\.completed/u);
+  assert.equal(admissions[0].requiredVisionFingerprint, OLLAMA_VISION_FINGERPRINT);
+  assert.equal(admissions[0].requiredDirectFingerprint, OLLAMA_DIRECT_FINGERPRINT);
+  assert.equal(proxy.upstreamRequests[0].body.model, OLLAMA_PINNED_MODEL);
+  assert.deepEqual(proxy.upstreamRequests[0].body.messages.at(-1).images, [IMAGE_PNG]);
+  assert.equal(proxy.upstreamRequests[0].body.tools[0].function.name, tool.name);
+
+  const conflict = await harness(t, { ollamaOverrides: {
+    ...ollamaOverrides, ollamaVision: { ...ollamaOverrides.ollamaVision, ollamaVersion: "0.40.19" },
+  }, ollamaVersion: "0.40.18" });
+  const rejected = await conflict.send(body);
+  assert.equal(rejected.status, 503);
+  assert.equal(JSON.parse(rejected.body).error.code, "OLLAMA_VISION_IDENTITY_CHANGED");
+  assert.equal(conflict.ollamaVersionChecks, 0);
+  assert.deepEqual(conflict.upstreamRequests, []);
 });
 
 test("Ollama failure bodies and unfinished streams cannot publish usage or provider errors", async (t) => {

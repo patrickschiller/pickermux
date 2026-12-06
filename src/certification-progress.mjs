@@ -9,6 +9,12 @@ const PROBES = Object.freeze({
   toolSearch: "Efficient Fidelity tool search",
   searchedTool: "Efficient Fidelity selected tool",
 });
+const MODES = Object.freeze({
+  direct: "Direct tools",
+  efficient: "Efficient Fidelity",
+  vision: "image attachments",
+  "direct-vision": "Direct tools and image attachments",
+});
 
 // Progress is observational: observer exceptions must not affect receipts
 // or interrupt a certification transaction. Never pass provider data here.
@@ -58,7 +64,7 @@ export function createCertificationProgress({
       if (
         !Number.isSafeInteger(event.index) || event.index < 1 ||
         !Number.isSafeInteger(event.total) || event.total < event.index ||
-        ![7, 9].includes(event.probeCount)
+        ![0, 7, 9].includes(event.probeCount)
       ) return;
       modelPrefix = `Model ${event.index}/${event.total}: `;
       probeCount = event.probeCount;
@@ -71,10 +77,14 @@ export function createCertificationProgress({
       if (!Number.isSafeInteger(event.effortIndex) || event.effortIndex < 1 ||
         !Number.isSafeInteger(event.effortTotal) || event.effortTotal < event.effortIndex) return;
       current = `${modelPrefix}checking additional Ollama reasoning setting ${event.effortIndex}/${event.effortTotal}`;
+    } else if (event.phase === "ollama-vision") {
+      if (!Number.isSafeInteger(event.effortIndex) || event.effortIndex < 1 ||
+        !Number.isSafeInteger(event.effortTotal) || event.effortTotal < event.effortIndex) return;
+      current = `${modelPrefix}checking Ollama image input at reasoning setting ${event.effortIndex}/${event.effortTotal}`;
     } else if (event.phase === "publishing") {
       current = "Publishing the verified model catalog";
-    } else if (event.phase === "model-passed" && ["direct", "efficient"].includes(event.mode)) {
-      current = `${modelPrefix}checks passed (${event.mode === "efficient" ? "Efficient Fidelity" : "Direct tools"}); awaiting catalog publication`;
+    } else if (event.phase === "model-passed" && Object.hasOwn(MODES, event.mode)) {
+      current = `${modelPrefix}checks passed (${MODES[event.mode]}); awaiting catalog publication`;
     } else if (event.phase === "complete") {
       print(`Certification checks and catalog publication complete (${elapsed()}). Restart Codex to load the result.`);
       stop();

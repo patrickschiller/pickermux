@@ -4,7 +4,7 @@ import {
   classifyDiscoveryFailure,
 } from "./discovery.mjs";
 import {
-  OLLAMA_TOOL_PROTOCOL, normalizeOllamaModelDigest, ollamaPinnedModel, supportsOllamaToolVersion,
+  OLLAMA_TOOL_PROTOCOL, normalizeOllamaModelDigest, ollamaPinnedModelForVision, supportsOllamaPinnedVersion,
 } from "./ollama-capabilities.mjs";
 import { measureOllamaThinkProfile } from "./ollama-thinking.mjs";
 
@@ -95,10 +95,10 @@ function validateModelDetails(details, model) {
   }
 }
 
-/** Check the protocol that resolved the pinned manifest during certification. */
-export async function verifyOllamaToolServer({ baseUrl, capabilities, fetchImpl = fetch }) {
+/** Check the server version that resolved the pinned manifest during certification. */
+export async function verifyOllamaModelServer({ baseUrl, capabilities, fetchImpl = fetch, timeoutMs = 2_500 }) {
   const reply = await fetchDiscoveryJson({
-    baseUrl, path: "/api/version", fetchImpl, signal: AbortSignal.timeout(2_500),
+    baseUrl, path: "/api/version", fetchImpl, signal: AbortSignal.timeout(Math.min(timeoutMs, 2_500)),
   });
   return isObject(reply) && reply.version === capabilities.ollamaVersion;
 }
@@ -129,17 +129,23 @@ export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
       const details = await fetchJson("/api/show", { model: model.id + ":local" });
       validateModelDetails(details, model);
       let capabilities = {};
+      let ollamaVision;
       let thinking = measureOllamaThinkProfile(details);
       const digest = normalizeOllamaModelDigest(matches[0].digest);
-      if (digest && supportsOllamaToolVersion(version.version) && details.capabilities.includes("tools")) {
-        const candidate = {
-          ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ollamaModelDigest: digest, ollamaVersion: version.version,
-        };
+      const reportsTools = details.capabilities.includes("tools");
+      const reportsVision = details.capabilities.includes("vision");
+      if (digest && supportsOllamaPinnedVersion(version.version) && (reportsTools || reportsVision)) {
+        const identity = { ollamaModelDigest: digest, ollamaVersion: version.version };
         try {
-          const pinned = await fetchJson("/api/show", { model: ollamaPinnedModel(candidate) });
+          const pinned = await fetchJson("/api/show", { model: ollamaPinnedModelForVision(identity) });
           validateModelDetails(pinned, model);
-          if (pinned.capabilities.includes("tools")) {
-            capabilities = candidate;
+          const pinnedTools = reportsTools && pinned.capabilities.includes("tools");
+          const pinnedVision = reportsVision && pinned.capabilities.includes("vision");
+          if (pinnedTools) {
+            capabilities = { ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ...identity };
+          }
+          if (pinnedVision) ollamaVision = identity;
+          if (pinnedTools || pinnedVision) {
             thinking = measureOllamaThinkProfile(pinned);
           }
         } catch {
@@ -157,6 +163,7 @@ export async function discoverOllamaModels({ provider, fetchImpl, timeoutMs }) {
         contextWindow: model.contextWindow,
         source: "ollama-chat",
         capabilities,
+        ...(ollamaVision ? { ollamaVision } : {}),
         ...thinking,
       });
     }

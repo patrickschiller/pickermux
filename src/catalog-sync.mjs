@@ -36,13 +36,15 @@ function normalizeCertificationCapabilities(value) {
     return {
       certifiedModelSlugs: value,
       efficientFidelityModelSlugs: [],
+      visionModelSlugs: [],
     };
   }
   if (
     value === null ||
     typeof value !== "object" ||
     !Array.isArray(value.certifiedModelSlugs) ||
-    !Array.isArray(value.efficientFidelityModelSlugs)
+    !Array.isArray(value.efficientFidelityModelSlugs) ||
+    (value.visionModelSlugs !== undefined && !Array.isArray(value.visionModelSlugs))
   ) {
     throw new Error("Certification resolver returned an invalid capability set");
   }
@@ -80,6 +82,7 @@ export async function syncBridgeCatalog({
   const {
     certifiedModelSlugs,
     efficientFidelityModelSlugs,
+    visionModelSlugs,
   } = normalizeCertificationCapabilities(
     await certificationResolver(discovery.models),
   );
@@ -89,12 +92,14 @@ export async function syncBridgeCatalog({
     nativeCatalog,
     certifiedModelSlugs,
     efficientFidelityModelSlugs,
+    visionModelSlugs,
   });
   const nextRegistry = buildProviderRegistry({
     mixedCatalog: nextCatalog,
     config,
     discoveredModels: discovery.models,
     certifiedModelSlugs,
+    visionModelSlugs,
     codexClientVersion,
   });
   assertMatchingRegistry(nextCatalog, nextRegistry);

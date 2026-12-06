@@ -6,8 +6,10 @@ import {
   createOllamaChatSseTransformer,
   ollamaToolCallDiagnostic,
   prepareOllamaChatRequest,
+  projectOllamaCompactionSummary,
   transformOllamaChatJson,
 } from "../src/ollama-chat.mjs";
+import { MAX_COMPACTION_SUMMARY_BYTES, compactionDiagnostic } from "../src/lmstudio-compaction.mjs";
 import { normalizeLmStudioToolRequest } from "../src/tool-normalization.mjs";
 
 const upstreamModel = "gemma3:4b";
@@ -16,6 +18,9 @@ const route = { upstreamModel, model: { contextWindow: 8192 } };
 const modelResponse = { model, upstreamModel };
 const wireModel = `sha256:${"a".repeat(64)}:local`;
 const toolsRoute = { ...route, ollamaWireModel: wireModel };
+const imageOptions = { imageWireModel: wireModel };
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ioAAAAASUVORK5CYII=";
+const screenshot = { type: "input_image", image_url: "data:image/png;base64," + png, detail: "auto" };
 const functionTool = {
   type: "function",
   name: "look_up",
@@ -176,6 +181,55 @@ test("Ollama sends only the reviewed model's exact reasoning selections", () => 
   }
 });
 
+test("Ollama projects inline screenshots by user turn and strips Codex attachment paths", () => {
+  const body = { input: [
+    { type: "message", role: "user", content: [
+      { type: "input_text", text: "Compare " },
+      { type: "input_text", text: '<image name=[Image #1] path="/private/name\nwith newline.png">' },
+      screenshot,
+      { type: "input_text", text: "</image>" },
+      { type: "input_text", text: " with the next screenshot." },
+    ] },
+    { type: "message", role: "assistant", content: "Attach another image." },
+    { type: "message", role: "user", content: [screenshot] },
+  ] };
+  const result = JSON.parse(createOllamaChatRequest(body, route, imageOptions));
+  assert.equal(result.model, wireModel);
+  assert.deepEqual(result.messages, [
+    { role: "user", content: "Compare [Image #1] with the next screenshot.", images: [png] },
+    { role: "assistant", content: "Attach another image." },
+    { role: "user", content: "", images: [png] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(result), /private|data:image|image_url|detail/u);
+});
+
+test("Ollama rejects unsafe screenshot sources, malformed payloads, and unsupported roles", () => {
+  const send = (part, role = "user", options = imageOptions) =>
+    createOllamaChatRequest({ input: [{ role, content: [part] }] }, route, options);
+  for (const part of [
+    { ...screenshot, image_url: "https://example.invalid/private-canary" },
+    { ...screenshot, image_url: "file:///private/canary.png" },
+    { ...screenshot, file_id: "private-canary" },
+    { ...screenshot, image_url: "data:image/png;base64,CANARY==" },
+    { ...screenshot, image_url: "data:image/jpeg;base64," + png },
+    { ...screenshot, image_url: "data:image/svg+xml;base64," + png },
+    { ...screenshot, image_url: "data:image/png;base64, " + png },
+    { ...screenshot, image_url: "data:image/png;base64," + png + "\n" },
+    { ...screenshot, detail: "original" },
+  ]) {
+    assert.throws(() => send(part), (error) =>
+      error.code === "OLLAMA_IMAGE_UNSUPPORTED" && error.statusCode === 400 &&
+      !/canary|https:|file:/iu.test(error.message));
+  }
+  for (const role of ["system", "developer", "assistant"]) {
+    assert.throws(() => send(screenshot, role), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
+  }
+  assert.throws(() => send(screenshot, "user", { imageWireModel: upstreamModel + ":local" }),
+    { code: "OLLAMA_REQUEST_UNSUPPORTED" });
+  assert.throws(() => send(screenshot, "user", { ...imageOptions, maxBytes: 64 }),
+    { code: "OLLAMA_IMAGE_UNSUPPORTED" });
+});
+
 test("Ollama accepts and omits Codex request country metadata", () => {
   const request = { input: "Hi" };
   const expected = createOllamaChatRequest(request, route);
@@ -274,6 +328,18 @@ test("Ollama projects normalized functions and choice only into the authorized t
   ]) {
     assert.throws(() => parse({ ...body, ...fields }), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
   }
+});
+
+test("Ollama omits retry guidance when the retry would exceed the request byte limit", () => {
+  const body = { input: "Read a number.", tools: [functionTool] };
+  const original = prepareOllamaChatRequest(body, toolsRoute, { allowTools: true });
+  const retryBytes = original.prepareToolRetry().length;
+  assert.ok(retryBytes > original.encoded.length);
+
+  const bounded = (maxBytes) => prepareOllamaChatRequest(body, toolsRoute, { allowTools: true, maxBytes });
+  assert.equal(bounded(retryBytes).prepareToolRetry().length, retryBytes);
+  assert.equal(bounded(retryBytes - 1).prepareToolRetry(), undefined);
+  assert.throws(() => bounded(Infinity), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
 });
 
 test("Ollama accepts a large reviewed function inventory within its byte limit", () => {
@@ -523,6 +589,40 @@ test("Ollama verifies optional Codex result names against the paired public func
   const projected = JSON.parse(createOllamaChatRequest(normalized, toolsRoute, { allowTools: true, toolCodec }));
   assert.equal(projected.messages.at(-1).tool_name, functionTool.name);
   assert.doesNotMatch(JSON.stringify(projected), /"namespace"|call_private|fco_private/u);
+});
+
+test("Ollama compaction diagnoses only validated pinned terminal frames", () => {
+  const visible = "A concise continuation summary.";
+  const project = (value) => projectOllamaCompactionSummary(Buffer.from(JSON.stringify(value)), wireModel);
+  const options = { model: wireModel };
+  const { summary, usage } = project(completed(visible, options));
+  assert.equal(summary, visible);
+  assert.equal(usage.total_tokens, 22);
+  const fullSize = "ä".repeat(MAX_COMPACTION_SUMMARY_BYTES / 2);
+  assert.equal(project(completed(fullSize, options)).summary, fullSize);
+  for (const [frame, expected] of [
+    [completed("private-canary", { ...options, done_reason: "length" }), "OLLAMA_COMPACTION_OUTPUT_LIMIT"],
+    [completed("", { ...options, done_reason: "length" }), "OLLAMA_COMPACTION_OUTPUT_LIMIT"],
+    [completed("  \n", {
+      ...options, message: { role: "assistant", content: "  \n", thinking: "private-canary" },
+    }), "OLLAMA_COMPACTION_EMPTY_SUMMARY"],
+    [completed(fullSize + "ä", options), "OLLAMA_COMPACTION_SUMMARY_TOO_LARGE"],
+    [completed("", { done_reason: "length" }), undefined],
+    [record("", options), undefined],
+    [completed("", { ...options, done_reason: "unknown" }), undefined],
+    [completed("", {
+      ...options,
+      done_reason: "length",
+      message: { role: "assistant", content: "", tool_calls: [{ name: "private-canary" }] },
+    }), undefined],
+    [{ error: "private-canary" }, undefined],
+  ]) {
+    assert.throws(() => project(frame), (error) => {
+      assert.equal(compactionDiagnostic(error), expected);
+      assert.doesNotMatch(error.message, /private-canary/u);
+      return true;
+    });
+  }
 });
 
 test("Ollama translates JSON and reports the native generation time with token counts", () => {

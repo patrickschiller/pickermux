@@ -471,6 +471,7 @@ export async function runBridgeDoctor({
       ]);
       let efficientFidelity = 0;
       let direct = 0;
+      let vision = 0;
       let textOnly = 0;
       for (const entry of statuses) {
         const catalogModel = catalog.models.find(
@@ -496,15 +497,24 @@ export async function runBridgeDoctor({
             `tool search capability drift for ${entry.model.id}: certification=${entry.efficientFidelityCertification?.status ?? "missing"}, catalog=${searchEnabled ? "enabled" : "disabled"}`,
           );
         }
+        const imageEnabled = Array.isArray(catalogModel.input_modalities) &&
+          catalogModel.input_modalities.includes("image");
+        const shouldEnableImages = entry.visionCertification?.status === "valid";
+        if (imageEnabled !== shouldEnableImages) {
+          throw new Error(
+            `image capability drift for ${entry.model.id}: certification=${entry.visionCertification?.status ?? "missing"}, catalog=${imageEnabled ? "enabled" : "disabled"}`,
+          );
+        }
+        if (shouldEnableImages) vision += 1;
         if (shouldEnableSearch) efficientFidelity += 1;
         else if (shouldEnable) direct += 1;
-        else textOnly += 1;
+        else if (!shouldEnableImages) textOnly += 1;
       }
       checks.push(
         check(
           "tool-certifications",
           true,
-          `${efficientFidelity} Efficient Fidelity, ${direct} direct, ${textOnly} conservative text-only model(s); ${pendingModelIds.length} certification recovery operation(s) pending`,
+          `${efficientFidelity} Efficient Fidelity, ${direct} direct, ${vision} with image input, ${textOnly} conservative text-only model(s); ${pendingModelIds.length} certification recovery operation(s) pending`,
         ),
       );
     } catch (error) {

@@ -437,38 +437,123 @@ final class MenuViewportTests: XCTestCase {
     }
   }
 
-  func testOllamaThinkingClosesAndRevokesBeforeTheNextMenuPoll() async throws {
+  func testOllamaThinkingDoesNotMoveTheUsageCards() throws {
+    func menuHeight(_ progress: OllamaLiveProgress?, showsThinking: Bool = false) throws -> CGFloat {
+      let snapshot = try menuSnapshot()
+      let host = NSHostingView(rootView: CompanionMenuViewport {
+        VStack(spacing: 10) {
+          OllamaActivityView(progress: progress, showsThinking: .constant(showsThinking))
+          TokenUsageView(snapshot: snapshot)
+        }
+        .padding(14)
+      })
+      settle(host)
+      return host.fittingSize.height
+    }
+
+    let idle = try OllamaLiveProgress.decode(ollamaProgressSample(), showThinking: false)
+    let preparing = try OllamaLiveProgress.decode(ollamaProgressSample(activeRequests: 1, request: [
+      "phase": "preparing", "elapsedMs": 100,
+    ]), showThinking: false)
+    let streaming = try OllamaLiveProgress.decode(ollamaProgressSample(activeRequests: 2, request: [
+      "phase": "thinking", "elapsedMs": 1000, "outputTokenEstimate": 689, "outputTokensPerSecond": 87.4,
+      "thinking": String(repeating: "Synthetic thinking\n", count: 120), "thinkingTruncated": true,
+    ]), showThinking: true)
+    let height = try menuHeight(idle)
+    XCTAssertEqual(try menuHeight(nil), height, accuracy: 0.5)
+    XCTAssertEqual(try menuHeight(preparing), height, accuracy: 0.5)
+    XCTAssertEqual(try menuHeight(streaming, showsThinking: true), height, accuracy: 0.5)
+  }
+
+  func testOllamaThinkingWindowKeepsPollingWhenTheMenuCloses() async throws {
     let sampled = expectation(description: "Open menu samples live progress")
     let thinkingStarted = expectation(description: "Explicit selection requests thinking")
-    let revoked = expectation(description: "Closing revokes thinking after the outstanding request")
-    let executor = OllamaMenuExecutor(thinkingStarted: thinkingStarted, revoked: revoked)
+    let displayed = expectation(description: "Thinking arrives while the menu is closed")
+    let completed = expectation(description: "A background poll sees the request complete")
+    let revoked = expectation(description: "Closing the window revokes the thinking lease")
+    let executor = OllamaMenuExecutor(thinkingStarted: thinkingStarted, revoked: revoked, completesRequest: true)
     let client = PickerMuxClient(executor: executor,
       launcherResolver: { URL(fileURLWithPath: "/verified/installed/bin/pickermux.mjs") },
       nodeResolver: { URL(fileURLWithPath: "/verified/node") })
-    let controller = CompanionController(pollingEnabled: false, client: client)
+    _ = NSApplication.shared
+    var windows: [NSWindow] = []
+    let controller = CompanionController(pollingEnabled: false, client: client,
+      presentThinkingWindow: { windows.append($0) })
     controller.snapshot = try menuSnapshot(providerStatus: .external, version: "0.52.0", localProviderStatus: .ollama)
     let initialRequests = await executor.requests
     XCTAssertEqual(initialRequests, [])
-    XCTAssertFalse(controller.displaysOllamaActivity)
+    XCTAssertTrue(controller.displaysOllamaActivity)
     let observer = controller.$ollamaLiveProgress.compactMap { $0 }.prefix(1).sink { _ in sampled.fulfill() }
-    defer { observer.cancel() }
+    let thinkingObserver = controller.$ollamaLiveProgress.compactMap { $0?.request?.thinking }
+      .prefix(1).sink { _ in displayed.fulfill() }
+    let completionObserver = controller.$ollamaLiveProgress.compactMap { $0 }
+      .filter { $0.activeRequests == 0 }.prefix(1).sink { _ in completed.fulfill() }
+    defer {
+      observer.cancel()
+      thinkingObserver.cancel()
+      completionObserver.cancel()
+    }
 
     controller.setMenuVisible(true)
     await fulfillment(of: [sampled], timeout: 2)
     XCTAssertFalse(controller.showsOllamaThinking)
     controller.setOllamaThinkingShown(true)
+    let window = try XCTUnwrap(windows.first)
+    XCTAssertEqual(window.title, "Ollama Thinking")
+    XCTAssertTrue(window.styleMask.contains(.resizable))
     await fulfillment(of: [thinkingStarted], timeout: 2)
 
     controller.setMenuVisible(false)
+    XCTAssertTrue(controller.showsOllamaThinking)
+    await executor.finishThinking()
+    await fulfillment(of: [displayed], timeout: 2)
+    XCTAssertEqual(controller.ollamaLiveProgress?.request?.thinking, "Synthetic thinking")
+    await fulfillment(of: [completed], timeout: 3)
+    XCTAssertNil(controller.ollamaLiveProgress?.request)
+    XCTAssertTrue(controller.showsOllamaThinking)
+    controller.setMenuVisible(true)
+    XCTAssertTrue(controller.showsOllamaThinking)
+    XCTAssertEqual(windows.count, 1)
+    controller.setMenuVisible(false)
+
+    window.close()
     XCTAssertNil(controller.ollamaLiveProgress)
     XCTAssertFalse(controller.showsOllamaThinking)
-    XCTAssertFalse(controller.displaysOllamaActivity)
+    XCTAssertTrue(controller.displaysOllamaActivity)
+    await fulfillment(of: [revoked], timeout: 2)
+    let requests = await executor.requests
+    XCTAssertEqual(requests, [false, true, true, false])
+  }
+
+  func testSwitchingThinkingOffClearsTheWindowAndIgnoresAnOutstandingSample() async throws {
+    let sampled = expectation(description: "Open menu samples live progress")
+    let thinkingStarted = expectation(description: "Explicit selection requests thinking")
+    let revoked = expectation(description: "Turning off thinking revokes its outstanding lease")
+    let executor = OllamaMenuExecutor(thinkingStarted: thinkingStarted, revoked: revoked)
+    let client = PickerMuxClient(executor: executor,
+      launcherResolver: { URL(fileURLWithPath: "/verified/installed/bin/pickermux.mjs") },
+      nodeResolver: { URL(fileURLWithPath: "/verified/node") })
+    _ = NSApplication.shared
+    var thinkingWindow: NSWindow?
+    let controller = CompanionController(pollingEnabled: false, client: client,
+      presentThinkingWindow: { thinkingWindow = $0 })
+    controller.snapshot = try menuSnapshot(providerStatus: .external, version: "0.52.0", localProviderStatus: .ollama)
+    let observer = controller.$ollamaLiveProgress.compactMap { $0 }.prefix(1).sink { _ in sampled.fulfill() }
+    defer { observer.cancel() }
+
     controller.setMenuVisible(true)
+    await fulfillment(of: [sampled], timeout: 2)
+    controller.setOllamaThinkingShown(true)
+    await fulfillment(of: [thinkingStarted], timeout: 2)
+    let window = try XCTUnwrap(thinkingWindow)
+    let closed = expectation(forNotification: NSWindow.willCloseNotification, object: window)
+    controller.setOllamaThinkingShown(false)
     XCTAssertFalse(controller.showsOllamaThinking)
+    XCTAssertNil(controller.ollamaLiveProgress?.request?.thinking)
     let beforeRevocation = await executor.requests
     XCTAssertEqual(beforeRevocation, [false, true])
     await executor.finishThinking()
-    await fulfillment(of: [revoked], timeout: 2)
+    await fulfillment(of: [closed, revoked], timeout: 2)
     XCTAssertNil(controller.ollamaLiveProgress?.request?.thinking)
     controller.setMenuVisible(false)
   }
@@ -620,12 +705,14 @@ private struct ContentProbe: Layout {
 private actor OllamaMenuExecutor: CompanionExecuting {
   private let thinkingStarted: XCTestExpectation
   private let revoked: XCTestExpectation
+  private let completesRequest: Bool
   private(set) var requests: [Bool] = []
   private var pendingThinking: CheckedContinuation<Void, Never>?
 
-  init(thinkingStarted: XCTestExpectation, revoked: XCTestExpectation) {
+  init(thinkingStarted: XCTestExpectation, revoked: XCTestExpectation, completesRequest: Bool = false) {
     self.thinkingStarted = thinkingStarted
     self.revoked = revoked
+    self.completesRequest = completesRequest
   }
 
   func run(executable: URL, arguments: [String], input: Data?, environment: [String: String], timeout: TimeInterval) async throws -> ProcessOutput {
@@ -636,11 +723,14 @@ private actor OllamaMenuExecutor: CompanionExecuting {
     }
     requests.append(showsThinking)
     if showsThinking {
+      if completesRequest && requests == [false, true, true] {
+        return ProcessOutput(stdout: try ollamaProgressSample(), exitCode: 0)
+      }
       await withCheckedContinuation { continuation in
         pendingThinking = continuation
         thinkingStarted.fulfill()
       }
-    } else if requests == [false, true, false] {
+    } else if requests == [false, true, false] || requests == [false, true, true, false] {
       revoked.fulfill()
     }
     var row: [String: Any] = ["phase": "thinking", "elapsedMs": 1000]
@@ -648,15 +738,18 @@ private actor OllamaMenuExecutor: CompanionExecuting {
       row["thinking"] = "Synthetic thinking"
       row["thinkingTruncated"] = false
     }
-    let data = try JSONSerialization.data(withJSONObject: [
-      "schemaVersion": 1, "ok": true, "code": "OK",
-      "data": ["schemaVersion": 1, "activeRequests": 1, "request": row],
-    ])
-    return ProcessOutput(stdout: data, exitCode: 0)
+    return ProcessOutput(stdout: try ollamaProgressSample(activeRequests: 1, request: row), exitCode: 0)
   }
 
   func finishThinking() {
     pendingThinking?.resume()
     pendingThinking = nil
   }
+}
+
+private func ollamaProgressSample(activeRequests: Int = 0, request: [String: Any]? = nil) throws -> Data {
+  try JSONSerialization.data(withJSONObject: [
+    "schemaVersion": 1, "ok": true, "code": "OK",
+    "data": ["schemaVersion": 1, "activeRequests": activeRequests, "request": request as Any? ?? NSNull()],
+  ])
 }

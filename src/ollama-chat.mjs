@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 
+import { CompactionError, MAX_COMPACTION_SUMMARY_BYTES } from "./lmstudio-compaction.mjs";
 import { normalizeOllamaModelDigest } from "./ollama-capabilities.mjs";
+import { ollamaImageBase64 } from "./ollama-image.mjs";
 import {
   normalizeOllamaThinkProfile,
   OLLAMA_PLAIN_THINKING,
@@ -27,6 +29,9 @@ const SERIAL_TOOL_INSTRUCTIONS = "If you need a tool, make at most one complete 
   "For a multi-step task, choose only the next action, even if other actions could run independently. " +
   "End the response immediately after that call. Wait for its result before making another call. " +
   "Answer when you have enough context.";
+const TOOL_RETRY_INSTRUCTIONS = "Your previous attempt selected a function that is unavailable. " +
+  "Use the exact function name from the tools provided for this request. " +
+  "If the intended function is unavailable, choose an advertised alternative or continue without a tool.";
 const REQUEST_KEYS = [
   "model", "input", "instructions", "stream", "max_output_tokens", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls", "store", "include", "metadata",
@@ -133,15 +138,51 @@ function assertSingleToolCall(condition) {
 function textContent(content, role) {
   if (typeof content === "string") return content;
   requestAssert(Array.isArray(content) && content.length > 0);
-  return content.map((part) => {
-    const output = role === "assistant" && part?.type === "output_text";
-    requestAssert(onlyKeys(part, ["type", "text", "annotations", "logprobs"]) &&
-      (part.type === "input_text" || output) && typeof part.text === "string" &&
-      (part.annotations === undefined || Array.isArray(part.annotations)) &&
-      (part.logprobs === undefined || (output && (part.logprobs === null ||
-        (Array.isArray(part.logprobs) && part.logprobs.length === 0)))));
-    return part.text;
-  }).join("");
+  return content.map((part) => inputTextPart(part, role)).join("");
+}
+
+function inputTextPart(part, role) {
+  const output = role === "assistant" && part?.type === "output_text";
+  requestAssert(onlyKeys(part, ["type", "text", "annotations", "logprobs"]) &&
+    (part.type === "input_text" || output) && typeof part.text === "string" &&
+    (part.annotations === undefined || Array.isArray(part.annotations)) &&
+    (part.logprobs === undefined || (output && (part.logprobs === null ||
+      (Array.isArray(part.logprobs) && part.logprobs.length === 0)))));
+  return part.text;
+}
+
+function imageAssert(condition) {
+  if (condition) return;
+  const error = new Error("Ollama image attachments must be inline PNG, JPEG, or WebP data");
+  error.statusCode = 400;
+  error.code = "OLLAMA_IMAGE_UNSUPPORTED";
+  throw error;
+}
+
+function userMessage(content, maxImageBytes) {
+  const text = [];
+  const images = [];
+  for (const [index, part] of content.entries()) {
+    if (part?.type === "input_image") {
+      imageAssert(onlyKeys(part, ["type", "image_url", "detail"]) &&
+        (part.detail === undefined || part.detail === null || ["auto", "low", "high"].includes(part.detail)));
+      const encoded = ollamaImageBase64(part.image_url, maxImageBytes);
+      imageAssert(encoded !== undefined);
+      images.push(encoded);
+    } else {
+      const value = inputTextPart(part, "user");
+      // Codex can place the local filename in a text part immediately before
+      // the attachment. Keep its ordinal without forwarding the local path.
+      const localLabel = /^<image name=(\[Image #[1-9]\d*\]) path="/u.exec(value);
+      if (content[index + 1]?.type === "input_image" && localLabel && value.endsWith('">')) {
+        text.push(localLabel[1]);
+      } else if (!(value === "<image>" && content[index + 1]?.type === "input_image") &&
+        !(value === "</image>" && content[index - 1]?.type === "input_image")) {
+        text.push(value);
+      }
+    }
+  }
+  return { role: "user", content: text.join(""), images };
 }
 
 function isClosedEmptyToolSchema(parameters) {
@@ -218,7 +259,7 @@ function matchesToolResult(item, pendingCall, toolCodec) {
     (item.namespace === undefined || item.namespace === namespace);
 }
 
-function conversationMessages(body, tools, toolCodec) {
+function conversationMessages(body, tools, toolCodec, maxImageBytes) {
   const messages = [];
   if (typeof body.instructions === "string" && body.instructions.length > 0) {
     messages.push({ role: "system", content: body.instructions });
@@ -260,6 +301,11 @@ function conversationMessages(body, tools, toolCodec) {
         (item.role === "assistant" && item.status === "incomplete")) &&
       (item.phase === undefined || ["commentary", "final_answer"].includes(item.phase)));
     const role = item.role === "developer" ? "system" : item.role;
+    if (role === "user" && maxImageBytes !== undefined && Array.isArray(item.content) &&
+      item.content.some((part) => part?.type === "input_image")) {
+      messages.push(userMessage(item.content, maxImageBytes));
+      continue;
+    }
     const content = textContent(item.content, role);
     const previous = messages.at(-1);
     // Many Ollama templates only read one leading system message.
@@ -302,9 +348,10 @@ export function createOllamaChatRequest(body, route, options) {
 }
 
 export function prepareOllamaChatRequest(body, route, {
-  maxBytes = MAX_RESPONSE_BYTES, allowTools = false, toolCodec,
+  maxBytes = MAX_RESPONSE_BYTES, allowTools = false, imageWireModel, toolCodec,
 } = {}) {
-  requestAssert(typeof allowTools === "boolean" && onlyKeys(body, REQUEST_KEYS) && validName(route?.upstreamModel) &&
+  requestAssert(Number.isSafeInteger(maxBytes) && maxBytes > 0 &&
+    typeof allowTools === "boolean" && onlyKeys(body, REQUEST_KEYS) && validName(route?.upstreamModel) &&
     !route.upstreamModel.endsWith(":local") &&
     (body.instructions === undefined || body.instructions === null || typeof body.instructions === "string") &&
     (body.stream === undefined || typeof body.stream === "boolean") &&
@@ -347,15 +394,16 @@ export function prepareOllamaChatRequest(body, route, {
     if (noArguments) noArgumentTools.add(wireTool.function.name);
     return wireTool;
   });
-  const wireModel = allowTools ? route.ollamaWireModel : localName(route.upstreamModel);
-  requestAssert(allowTools ? isPinnedWireModel(wireModel) : validName(wireModel));
-  const messages = conversationMessages(body, tools, toolCodec);
+  const wireModel = imageWireModel ?? (allowTools ? route.ollamaWireModel : localName(route.upstreamModel));
+  requestAssert(allowTools || imageWireModel !== undefined ? isPinnedWireModel(wireModel) : validName(wireModel));
+  requestAssert(!allowTools || wireModel === route.ollamaWireModel);
+  const messages = conversationMessages(body, tools, toolCodec, imageWireModel === undefined ? undefined : maxBytes);
   // The native API cannot enforce a serial tool policy at generation time.
   if (advertised.length > 0) {
     if (messages[0].role === "system") messages[0].content += `\n\n${SERIAL_TOOL_INSTRUCTIONS}`;
     else messages.unshift({ role: "system", content: SERIAL_TOOL_INSTRUCTIONS });
   }
-  const encoded = Buffer.from(JSON.stringify({
+  const wireRequest = {
     // The source selector prevents Ollama from sending a local alias to its cloud.
     model: wireModel,
     messages,
@@ -365,9 +413,25 @@ export function prepareOllamaChatRequest(body, route, {
     shift: false,
     ...(advertised.length > 0 ? { tools: advertised } : {}),
     ...(Object.keys(options).length === 0 ? {} : { options }),
-  }));
-  requestAssert(Number.isSafeInteger(maxBytes) && maxBytes > 0 && encoded.length <= maxBytes);
-  return { encoded, noArgumentTools };
+  };
+  const encoded = Buffer.from(JSON.stringify(wireRequest));
+  requestAssert(encoded.length <= maxBytes);
+  if (advertised.length === 0 || ![undefined, "auto"].includes(body.tool_choice)) {
+    return { encoded, noArgumentTools };
+  }
+  return {
+    encoded,
+    noArgumentTools,
+    prepareToolRetry() {
+      const [system, ...history] = messages;
+      // Reuse the validated request. Never add anything from the rejected response.
+      const retry = Buffer.from(JSON.stringify({
+        ...wireRequest,
+        messages: [{ ...system, content: [system.content, TOOL_RETRY_INSTRUCTIONS].join("\n\n") }, ...history],
+      }));
+      return retry.length <= maxBytes ? retry : undefined;
+    },
+  };
 }
 
 function parseCheckedJson(source, { maxDepth, maxNodes, keyCheck, containerCheck, assert }) {
@@ -667,10 +731,20 @@ export function projectOllamaCompactionSummary(buffer, wireModel) {
   responseAssert(isPinnedWireModel(wireModel));
   const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
   const { value } = readChunk(source, wireModel);
-  responseAssert(value.done && value.done_reason === "stop");
+  responseAssert(value.done);
+  if (value.done_reason === "length") {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_OUTPUT_LIMIT" });
+  }
+  const summary = value.message.content;
+  if (!summary.trim()) {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_EMPTY_SUMMARY" });
+  }
+  if (Buffer.byteLength(summary) > MAX_COMPACTION_SUMMARY_BYTES) {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_SUMMARY_TOO_LARGE" });
+  }
   const usage = terminalUsage(value, Boolean(value.message.thinking));
   return {
-    summary: value.message.content,
+    summary,
     ...(usage ? {
       usage: Object.fromEntries(Object.entries(usage).filter(([, count]) => count !== null)),
     } : {}),

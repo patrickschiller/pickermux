@@ -2,10 +2,12 @@ import { randomBytes } from "node:crypto";
 
 import {
   EFFICIENT_FIDELITY_CERTIFICATION_GATE,
+  OLLAMA_VISION_CERTIFICATION_GATE,
   REQUIRED_CERTIFICATION_GATES,
   createCertificationSubject,
   evaluateEfficientFidelityCertification,
   evaluateModelCertification,
+  evaluateOllamaVisionCertification,
   readCertificationStore,
 } from "./model-certification.mjs";
 import {
@@ -17,8 +19,9 @@ import {
   certificationTransportErrorCode,
 } from "./certification-http.mjs";
 import { emitCertificationProgress } from "./certification-progress.mjs";
-import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { supportsOllamaTools, supportsOllamaVision } from "./ollama-capabilities.mjs";
 import { normalizeOllamaThinkProfile } from "./ollama-thinking.mjs";
+import { createOllamaVisionProbe } from "./ollama-vision-probe.mjs";
 
 function providerForModel(config, model) {
   const provider = config.providers.find((entry) => entry.id === model.providerId);
@@ -49,6 +52,7 @@ export function certificationSubjectForModel({
       ...(provider.kind === "ollama-chat" ? { ollamaThinkByEffort: model.ollamaThinkByEffort ?? {} } : {}),
     },
     capabilities: model.capabilities ?? {},
+    ...(model.ollamaVision === undefined ? {} : { ollamaVision: model.ollamaVision }),
     codexClientVersion,
   });
 }
@@ -72,6 +76,9 @@ export async function resolveCertificationStatuses({
       certification: evaluateModelCertification(store, subject),
       efficientFidelityCertification:
         evaluateEfficientFidelityCertification(store, subject),
+      ...(subject.ollamaVision === undefined ? {} : {
+        visionCertification: evaluateOllamaVisionCertification(store, subject),
+      }),
     };
   });
 }
@@ -93,6 +100,9 @@ export async function resolveModelCapabilitySlugs(options = {}) {
       .filter(
         (entry) => entry.efficientFidelityCertification.status === "valid",
       )
+      .map((entry) => entry.model.id),
+    visionModelSlugs: statuses
+      .filter((entry) => entry.visionCertification?.status === "valid")
       .map((entry) => entry.model.id),
   };
 }
@@ -552,6 +562,60 @@ function assertMarker(payload, marker, label, expectedDescription = marker) {
   if (outputText(payload).trim() !== marker || invocations.length !== 0) {
     throw new Error(`${label} did not return ${expectedDescription}`);
   }
+}
+
+export async function runOllamaVisionCertification({
+  baseUrl,
+  model,
+  certificationToken,
+  fetchImpl = certificationFetch,
+  timeoutMs = 10 * 60_000,
+  onProgress,
+} = {}) {
+  const thinking = normalizeOllamaThinkProfile(model);
+  if (model?.providerKind !== "ollama-chat" || !supportsOllamaVision(model.ollamaVision) ||
+    !thinking || typeof model.id !== "string" ||
+    !Number.isSafeInteger(model.contextWindow) || model.contextWindow < 4) {
+    throw new Error("Ollama vision certification requires a reviewed local model identity and thinking profile");
+  }
+  const privateCertificationToken = requireCertificationToken(certificationToken);
+  const maxOutputTokens = Math.min(TOOL_PROBE_MAX_OUTPUT_TOKENS, Math.floor(model.contextWindow / 4));
+  for (const [index, effort] of thinking.reasoningEfforts.entries()) {
+    emitCertificationProgress(onProgress, {
+      phase: "ollama-vision", effortIndex: index + 1, effortTotal: thinking.reasoningEfforts.length,
+    });
+    const { imageUrl, answer, prompt } = createOllamaVisionProbe();
+    const result = await postJson({
+      baseUrl,
+      fetchImpl,
+      timeoutMs,
+      label: "Ollama image probe",
+      certificationToken: privateCertificationToken,
+      body: {
+        model: model.id,
+        input: [{
+          type: "message",
+          role: "user",
+          content: [
+            { type: "input_text", text: prompt },
+            { type: "input_image", image_url: imageUrl, detail: "auto" },
+          ],
+        }],
+        max_output_tokens: effort === "none" ? Math.min(256, maxOutputTokens) : maxOutputTokens,
+        reasoning: { effort },
+        stream: false,
+      },
+    });
+    const output = responseOutput(result);
+    const message = output[0];
+    if (output.length !== 1 || message?.type !== "message" || message.role !== "assistant" ||
+      !Array.isArray(message.content) || message.content.length !== 1 ||
+      message.content[0]?.type !== "output_text" || typeof message.content[0].text !== "string" ||
+      message.content[0].text.trim().toLowerCase().split(/\s*,\s*/u).join(",") !== answer) {
+      throw new Error("Ollama image probe did not identify the expected visual pattern");
+    }
+  }
+  return { [OLLAMA_VISION_CERTIFICATION_GATE]: true };
 }
 
 function assertToolReplayContent(output, label, { allowReasoning, terminalCall }) {

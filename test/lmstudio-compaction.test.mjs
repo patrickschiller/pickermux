@@ -7,6 +7,7 @@ import {
   MAX_COMPACTION_SUMMARY_BYTES,
   buildCompactionResponse,
   classifyCompactionRequest,
+  compactionDiagnostic,
   prepareCompactionSummaryRequest,
 } from "../src/lmstudio-compaction.mjs";
 
@@ -245,6 +246,38 @@ test("optional, absent and unknown reasoning profiles retain the original summar
   }
 });
 
+test("Ollama summary and retry budgets preserve the full projected transcript", () => {
+  const source = { model: "example", input: [USER_MESSAGE], reasoning: { effort: "none" } };
+  for (const [contextWindow, expected, retryExpected] of [
+    [8_192, 1_024, 1_024], [32_768, 4_096, 4_096], [49_152, 4_096, 6_144],
+    [65_536, 4_096, 8_192], [262_144, 4_096, 8_192],
+  ]) {
+    const options = { contextWindow, reasoningEfforts: ["none", "max"], ollamaTranscript: true };
+    const initial = prepareCompactionSummaryRequest(source, options);
+    const retry = prepareCompactionSummaryRequest(source, { ...options, ollamaRetry: true });
+    assert.equal(initial.max_output_tokens, expected);
+    assert.equal(retry.max_output_tokens, retryExpected);
+    assert.equal(initial.stream, false);
+    assert.equal(retry.stream, false);
+    assert.deepEqual(initial.reasoning, source.reasoning);
+    assert.deepEqual(retry.reasoning, source.reasoning);
+    assert.match(initial.instructions, /500 words or fewer/u);
+    assert.match(retry.instructions, /300 words or fewer/u);
+    for (const request of [initial, retry]) {
+      assert.deepEqual(request.input[0].content, [
+        { type: "input_text", text: JSON.stringify({ input: source.input }) },
+        { type: "input_text", text: request.instructions },
+      ]);
+    }
+  }
+  const options = { contextWindow: 262_144, reasoningEfforts: ["low", "max"], ollamaTranscript: true };
+  assert.equal(prepareCompactionSummaryRequest(source, options).max_output_tokens, 32_768);
+  assert.equal(prepareCompactionSummaryRequest(source, { ...options, ollamaRetry: true }).max_output_tokens, 32_768);
+  const lmStudio = prepareCompactionSummaryRequest(source, { contextWindow: 262_144, ollamaRetry: true });
+  assert.equal(lmStudio.max_output_tokens, 2_048);
+  assert.doesNotMatch(lmStudio.instructions, /words or fewer/u);
+});
+
 test("public tool names and namespaces retain their purpose without advertising tool schemas", () => {
   const source = replay();
   source.input[5].name = "run";
@@ -443,5 +476,24 @@ test("summary bounds use UTF-8 bytes and sealing failures remain fixed and priva
     () => "x".repeat(64 * 1024 + 1),
   ]) {
     assert.throws(() => buildCompactionResponse(responseBuffer(), { sealSummary }), responseError);
+  }
+});
+
+test("only fixed internal response diagnostics survive compaction projection errors", () => {
+  const approved = "OLLAMA_COMPACTION_OUTPUT_LIMIT";
+  for (const [thrown, expected] of [
+    [new CompactionError({ response: true, diagnostic: approved }), approved],
+    [new CompactionError({ response: true, diagnostic: "private-canary" }), undefined],
+    [new CompactionError({ diagnostic: approved }), undefined],
+    [Object.assign(new Error("private-canary"), { code: "COMPACTION_FAILED", diagnostic: approved }), undefined],
+  ]) {
+    assert.throws(() => buildCompactionResponse(responseBuffer(), {
+      projectSummary: () => { throw thrown; },
+      sealSummary: () => assert.fail("a failed summary must not be sealed"),
+    }), (error) => {
+      assert.ok(responseError(error));
+      assert.equal(compactionDiagnostic(error), expected);
+      return true;
+    });
   }
 });

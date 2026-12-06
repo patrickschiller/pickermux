@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
+import { inflateSync } from "node:zlib";
 
 import {
   certificationSubjectForModel,
   runEfficientFidelityCertification,
   runModelCertification,
+  runOllamaVisionCertification,
 } from "../src/certification-runner.mjs";
 import { CERTIFICATION_HEADER } from "../src/certification-transport.mjs";
 import {
@@ -595,6 +597,106 @@ function reviewedOllama(overrides = {}) {
     ...overrides,
   };
 }
+
+function imageAnswer(dataUrl) {
+  const [mediaType, base64] = dataUrl.split(",");
+  assert.equal(mediaType, "data:image/png;base64");
+  const png = Buffer.from(base64, "base64");
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(png.toString("ascii", 12, 16), "IHDR");
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  assert.equal(png.toString("ascii", 37, 41), "IDAT");
+  const pixels = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+  assert.equal(pixels.length, height * (1 + width * 3));
+  const colors = {
+    "239,36,32": "red",
+    "26,176,58": "green",
+    "37,98,235": "blue",
+    "250,225,19": "yellow",
+    "145,45,192": "purple",
+    "248,125,23": "orange",
+  };
+  const names = [0, 1, 2, 3].map((stripe) => {
+    const position = 1 + width / 4 * stripe * 3;
+    return colors[[...pixels.subarray(position, position + 3)].join(",")];
+  });
+  assert.ok(names.every(Boolean));
+  assert.equal(new Set(names).size, 4);
+  return names.join(", ");
+}
+
+test("vision-only certification sends synthetic inline images at every picker effort", async () => {
+  const model = reviewedOllama({
+    capabilities: {},
+    ollamaVision: { ollamaModelDigest: `sha256:${"a".repeat(64)}`, ollamaVersion: "0.40.18" },
+  });
+  const seen = [];
+  const progress = [];
+  const result = await runOllamaVisionCertification({
+    baseUrl: "http://127.0.0.1:4210/c/test-capability/v1",
+    model,
+    certificationToken: CERTIFICATION_TOKEN,
+    onProgress: (event) => progress.push(event),
+    async fetchImpl(_url, request) {
+      assert.equal(request.headers[CERTIFICATION_HEADER], CERTIFICATION_TOKEN);
+      const body = JSON.parse(request.body);
+      assert.equal(body.model, model.id);
+      assert.equal(body.stream, false);
+      assert.equal(body.tools, undefined);
+      assert.equal(body.tool_choice, undefined);
+      assert.equal(body.input.length, 1);
+      assert.equal(body.input[0].role, "user");
+      const [text, image] = body.input[0].content;
+      assert.equal(text.type, "input_text");
+      assert.equal(image.type, "input_image");
+      assert.equal(image.detail, "auto");
+      seen.push(body.reasoning.effort);
+      return jsonResponse({
+        status: "completed",
+        output: [{
+          type: "message", role: "assistant",
+          content: [{ type: "output_text", text: imageAnswer(image.image_url) }],
+        }],
+      });
+    },
+  });
+  assert.deepEqual(seen, ["none", "high"]);
+  assert.deepEqual(progress, [1, 2].map((effortIndex) => ({
+    phase: "ollama-vision", effortIndex, effortTotal: 2,
+  })));
+  assert.deepEqual(result, { vision: true });
+});
+
+test("vision certification fails closed on unreviewed identity, wrong visual answers and tool calls", async () => {
+  const baseUrl = "http://127.0.0.1:4210/c/test-capability/v1";
+  await assert.rejects(runOllamaVisionCertification({
+    baseUrl,
+    model: reviewedOllama(),
+    certificationToken: CERTIFICATION_TOKEN,
+    fetchImpl: () => assert.fail("Unreviewed models may not be probed"),
+  }), /requires a reviewed local model identity/u);
+  const model = reviewedOllama({
+    ollamaVision: { ollamaModelDigest: `sha256:${"a".repeat(64)}`, ollamaVersion: "0.40.18" },
+  });
+  for (const withTool of [false, true]) {
+    let calls = 0;
+    await assert.rejects(runOllamaVisionCertification({
+      baseUrl, model, certificationToken: CERTIFICATION_TOKEN,
+      async fetchImpl(_url, request) {
+        calls += 1;
+        const body = JSON.parse(request.body);
+        const text = withTool ? imageAnswer(body.input[0].content[1].image_url) : "private-response-canary";
+        const output = [{
+          type: "message", role: "assistant", content: [{ type: "output_text", text }],
+        }];
+        if (withTool) output.push({ type: "function_call", name: "private-name" });
+        return jsonResponse({ status: "completed", output });
+      },
+    }), { message: "Ollama image probe did not identify the expected visual pattern" });
+    assert.equal(calls, 1);
+  }
+});
 
 test("Ollama certification measures every discovered effort using a distinct result marker", async () => {
   const model = reviewedOllama({

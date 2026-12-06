@@ -191,6 +191,37 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.54.1 Ollama context compaction acceptance
+
+On the authorized local Ollama test installation, run a synthetic
+tool-heavy transcript through V2 compaction and verify that the same
+certified model can continue from its sealed checkpoint. Fixtures verify
+the once-only retry after a terminal output-limit reply, the revised
+budget and thinking setting, and refusal to commit incomplete output.
+The first public 0.54 release also includes the checks from the 0.54.0
+candidate below.
+
+## 0.54.0 Ollama image, Thinking, and tool retry acceptance
+
+With the candidate app and backend on an authorized test installation,
+open **Show thinking** during a local Ollama request. Dismiss and reopen
+the menu. Verify that the switch and window stay active and that the token
+usage card and menu footer remain in place. Close the window and check
+that the switch clears. Check a completed request and a cancelled request.
+
+Certify an installed Ollama vision model with Codex closed. Reopen Codex,
+attach a synthetic screenshot to a new chat, and ask about a detail that
+appears only in the image. Ask a follow-up that refers to the same image.
+The offline tests cover stale receipts, an updated Ollama version, invalid
+attachment formats, and the same pinned model on requests that also carry
+certified tools.
+
+Run a short multi-step task with an eligible Direct-certified Ollama model.
+Check that Codex can receive the first tool result and proceed to the next
+step. The fixture tests exercise the unadvertised-function retry in JSON
+and streams within the original timeout and verify rejection after output
+has reached Codex.
+
 ## 0.53.1 Ollama context compaction acceptance
 
 Use the candidate backend with an explicitly authorized local Ollama model.

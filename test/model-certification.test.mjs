@@ -23,14 +23,18 @@ import {
   clearModelCertificationDeactivation,
   commitModelCertificationDeactivation,
   computeCertificationFingerprint,
+  computeOllamaVisionFingerprint,
   createCertificationSubject,
   evaluateEfficientFidelityCertification,
   evaluateModelCertification,
+  evaluateOllamaVisionCertification,
   getModelCertificationStatus,
   invalidateModelCertification,
   readCertificationStore,
   recordPassedEfficientFidelityCertification,
   recordPassedCertification,
+  recordPassedOllamaCertification,
+  recordPassedOllamaVisionCertification,
   stageModelCertificationDeactivation,
   validateCertificationStore,
 } from "../src/model-certification.mjs";
@@ -753,6 +757,89 @@ test("Ollama Direct receipts require reviewed identity and bind the exact local 
   const forgedSearchReceipt = { ...receipt, gates: allGates({ toolSearch: true }) };
   reviewedStore.receipts[reviewed.publicModelId] = forgedSearchReceipt;
   assert.equal(evaluateModelCertification(reviewedStore, reviewed).status, "missing");
+});
+
+test("Ollama image receipts are independent from Direct tools and bound to the exact route", async (t) => {
+  const { storePath } = await fixture(t);
+  const local = subject({
+    providerId: "ollama",
+    providerKind: "ollama-chat",
+    baseUrl: "http://127.0.0.1:11434",
+    publicModelId: "ollama/example:latest",
+    upstreamModelId: "example:latest",
+    capabilities: {},
+    ollamaVision: { ollamaModelDigest: `sha256:${"5".repeat(64)}`, ollamaVersion: "0.40.18" },
+  });
+  const { ollamaVision, ...textOnly } = local;
+  assert.equal(computeCertificationFingerprint(local), computeCertificationFingerprint(textOnly));
+  const gateOptions = {
+    requiresVisionReceipt: true,
+    requiredVisionFingerprint: computeOllamaVisionFingerprint(local),
+  };
+  await assert.rejects(assertModelCertificationRequestAllowed(storePath, local.publicModelId, gateOptions),
+    /no active Ollama vision/u);
+  await assert.rejects(recordPassedOllamaVisionCertification(storePath, textOnly, { vision: true }),
+    /requires a reviewed local model identity/u);
+  await assert.rejects(recordPassedOllamaVisionCertification(storePath, local, { vision: true, text: true }),
+    /exactly vision=true/u);
+  await recordPassedOllamaVisionCertification(storePath, local, { vision: true });
+
+  const stored = await readCertificationStore(storePath);
+  assert.equal(evaluateOllamaVisionCertification(stored, local).status, "valid");
+  assert.equal(evaluateOllamaVisionCertification(stored, textOnly).status, "missing");
+  for (const binding of [
+    { baseUrl: "http://127.0.0.1:11435" },
+    { contextWindow: 16_384 },
+    { upstreamModelId: "different:latest" },
+    { reasoning: { effort: "none" } },
+    { codexClientVersion: "0.116.1" },
+    { ollamaVision: { ...ollamaVision, ollamaModelDigest: `sha256:${"c".repeat(64)}` } },
+    { ollamaVision: { ...ollamaVision, ollamaVersion: "0.40.19" } },
+  ]) {
+    const changed = { ...local, ...binding };
+    assert.equal(evaluateOllamaVisionCertification(stored, changed).status, "stale");
+    await assert.rejects(assertModelCertificationRequestAllowed(storePath, local.publicModelId, {
+      requiresVisionReceipt: true,
+      requiredVisionFingerprint: computeOllamaVisionFingerprint(changed),
+    }), /no active Ollama vision/u);
+  }
+  await assertModelCertificationRequestAllowed(storePath, local.publicModelId, gateOptions);
+  assert.equal(evaluateModelCertification(stored, local).status, "missing");
+  await assert.rejects(assertModelCertificationRequestAllowed(storePath, local.publicModelId, {
+    requiresDirectReceipt: true,
+  }), /no active direct/u);
+
+  await stageModelCertificationDeactivation(storePath, [local.publicModelId]);
+  assert.equal(evaluateOllamaVisionCertification(await readCertificationStore(storePath), local).status, "pending");
+  await assert.rejects(assertModelCertificationRequestAllowed(storePath, local.publicModelId, gateOptions),
+    /unavailable while certification recovery is pending/u);
+  await commitModelCertificationDeactivation(storePath, [local.publicModelId]);
+  await clearModelCertificationDeactivation(storePath, [local.publicModelId]);
+  assert.equal(evaluateOllamaVisionCertification(await readCertificationStore(storePath), local).status, "missing");
+});
+
+test("a dual-capability Ollama pass records both receipts atomically", async (t) => {
+  const { storePath } = await fixture(t);
+  const ollamaVision = { ollamaModelDigest: `sha256:${"5".repeat(64)}`, ollamaVersion: "0.40.18" };
+  const local = subject({
+    providerId: "ollama", providerKind: "ollama-chat", baseUrl: "http://127.0.0.1:11434",
+    publicModelId: "ollama/example:latest", upstreamModelId: "example:latest", ollamaVision,
+    capabilities: { ...ollamaVision, ollamaToolProtocol: "pickermux-ollama-chat-tools-v1" },
+  });
+  await assert.rejects(recordPassedOllamaCertification(storePath, local, {
+    directGates: allGates(), visionGates: { vision: false },
+  }), /exactly vision=true/u);
+  const empty = await readCertificationStore(storePath);
+  assert.equal(evaluateOllamaVisionCertification(empty, local).status, "missing");
+  assert.equal(evaluateModelCertification(empty, local).status, "missing");
+
+  const { directReceipt, visionReceipt } = await recordPassedOllamaCertification(storePath, local, {
+    directGates: allGates(), visionGates: { vision: true },
+  });
+  assert.equal(directReceipt.passedAt, visionReceipt.passedAt);
+  const stored = await readCertificationStore(storePath);
+  assert.equal(evaluateOllamaVisionCertification(stored, local).status, "valid");
+  assert.equal(evaluateModelCertification(stored, local).status, "valid");
 });
 
 test("an admitted Direct route can require the exact receipt fingerprint", async (t) => {

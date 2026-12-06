@@ -1,5 +1,5 @@
 import { supportsMlxTools } from "./mlx-capabilities.mjs";
-import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { supportsOllamaTools, supportsOllamaVision } from "./ollama-capabilities.mjs";
 
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -15,6 +15,7 @@ import path from "node:path";
 
 export const MODEL_CERTIFICATION_CONTRACT_VERSION = 1;
 export const EFFICIENT_FIDELITY_CERTIFICATION_GATE = "toolSearch";
+export const OLLAMA_VISION_CERTIFICATION_GATE = "vision";
 
 export const REQUIRED_CERTIFICATION_GATES = Object.freeze([
   "text",
@@ -32,6 +33,7 @@ const STORE_KEYS = new Set([
   "pendingDeactivations",
   "probeAuthorizations",
   "receipts",
+  "visionReceipts",
 ]);
 const RECEIPT_KEYS = new Set(["fingerprint", "passedAt", "gates"]);
 const SUBJECT_KEYS = new Set([
@@ -43,6 +45,7 @@ const SUBJECT_KEYS = new Set([
   "contextWindow",
   "reasoning",
   "capabilities",
+  "ollamaVision",
   "codexClientVersion",
 ]);
 const FINGERPRINT_PATTERN = /^sha256:[0-9a-f]{64}$/u;
@@ -152,6 +155,10 @@ export function createCertificationSubject(input) {
   }
   requirePlainObject(input.reasoning, "reasoning");
   requirePlainObject(input.capabilities, "capabilities");
+  if (input.ollamaVision !== undefined &&
+    (input.providerKind !== "ollama-chat" || !supportsOllamaVision(input.ollamaVision))) {
+    throw new Error("Certification subject has an invalid Ollama vision identity");
+  }
 
   return {
     providerId: requireSingleLine(input.providerId, "providerId"),
@@ -162,6 +169,9 @@ export function createCertificationSubject(input) {
     contextWindow,
     reasoning: canonicalJsonValue(input.reasoning, "reasoning"),
     capabilities: canonicalJsonValue(input.capabilities, "capabilities"),
+    ...(input.ollamaVision === undefined ? {} : {
+      ollamaVision: canonicalJsonValue(input.ollamaVision, "ollamaVision"),
+    }),
     codexClientVersion: requireSingleLine(
       input.codexClientVersion,
       "codexClientVersion",
@@ -171,7 +181,7 @@ export function createCertificationSubject(input) {
 
 /** A stable fingerprint changes whenever any routed model contract changes. */
 export function computeCertificationFingerprint(input) {
-  const subject = createCertificationSubject(input);
+  const { ollamaVision: _vision, ...subject } = createCertificationSubject(input);
   const hash = createHash("sha256")
     .update(`model-bridge-certification-v${MODEL_CERTIFICATION_CONTRACT_VERSION}\0`);
   // Keep recovery records readable when a provider's probe contract changes.
@@ -182,6 +192,15 @@ export function computeCertificationFingerprint(input) {
   }
   hash.update(JSON.stringify(subject));
   return `sha256:${hash.digest("hex")}`;
+}
+
+export function computeOllamaVisionFingerprint(input) {
+  const subject = createCertificationSubject(input);
+  const digest = createHash("sha256")
+    .update("model-bridge-ollama-vision-certification-v1\0")
+    .update(JSON.stringify(subject))
+    .digest("hex");
+  return `sha256:${digest}`;
 }
 
 function normalizeGates(gates, label = "Certification gates") {
@@ -236,7 +255,17 @@ function normalizePassedAt(value) {
   return date.toISOString();
 }
 
-function normalizeReceipt(value, publicModelId) {
+function normalizeVisionGates(gates, label = "Ollama vision certification gates") {
+  requirePlainObject(gates, label);
+  const keys = Object.keys(gates);
+  if (keys.length !== 1 || keys[0] !== OLLAMA_VISION_CERTIFICATION_GATE ||
+    gates[OLLAMA_VISION_CERTIFICATION_GATE] !== true) {
+    throw new Error(`${label} must contain exactly ${OLLAMA_VISION_CERTIFICATION_GATE}=true`);
+  }
+  return { [OLLAMA_VISION_CERTIFICATION_GATE]: true };
+}
+
+function normalizeReceipt(value, publicModelId, normalizeReceiptGates) {
   requirePlainObject(value, `Receipt ${publicModelId}`);
   assertOnlyKeys(value, RECEIPT_KEYS, `Receipt ${publicModelId}`);
   if (!FINGERPRINT_PATTERN.test(value.fingerprint ?? "")) {
@@ -245,8 +274,16 @@ function normalizeReceipt(value, publicModelId) {
   return {
     fingerprint: value.fingerprint,
     passedAt: normalizePassedAt(value.passedAt),
-    gates: normalizeGates(value.gates, `Receipt ${publicModelId}.gates`),
+    gates: normalizeReceiptGates(value.gates, `Receipt ${publicModelId}.gates`),
   };
+}
+
+function normalizeReceiptMap(value, label, normalizeReceiptGates) {
+  requirePlainObject(value, label);
+  return Object.fromEntries(Object.keys(value).sort().map((publicModelId) => {
+    requireSingleLine(publicModelId, "Receipt public model id");
+    return [publicModelId, normalizeReceipt(value[publicModelId], publicModelId, normalizeReceiptGates)];
+  }));
 }
 
 function normalizeModelIdList(value = [], {
@@ -279,7 +316,6 @@ export function validateCertificationStore(value) {
       `Certification store contractVersion must be ${MODEL_CERTIFICATION_CONTRACT_VERSION}`,
     );
   }
-  requirePlainObject(value.receipts, "Certification store receipts");
   const pendingDeactivations = normalizeModelIdList(
     value.pendingDeactivations,
     {
@@ -300,19 +336,18 @@ export function validateCertificationStore(value) {
       "Certification store probeAuthorizations must be pending deactivations",
     );
   }
-  const receipts = {};
-  for (const publicModelId of Object.keys(value.receipts).sort()) {
-    requireSingleLine(publicModelId, "Receipt public model id");
-    receipts[publicModelId] = normalizeReceipt(
-      value.receipts[publicModelId],
-      publicModelId,
-    );
-  }
+  const receipts = normalizeReceiptMap(value.receipts, "Certification store receipts", normalizeGates);
+  const visionReceipts = normalizeReceiptMap(
+    value.visionReceipts === undefined ? {} : value.visionReceipts,
+    "Certification store vision receipts",
+    normalizeVisionGates,
+  );
   return {
     contractVersion: MODEL_CERTIFICATION_CONTRACT_VERSION,
     ...(pendingDeactivations.length > 0 ? { pendingDeactivations } : {}),
     ...(probeAuthorizations.length > 0 ? { probeAuthorizations } : {}),
     receipts,
+    ...(Object.keys(visionReceipts).length > 0 ? { visionReceipts } : {}),
   };
 }
 
@@ -446,12 +481,34 @@ export function evaluateEfficientFidelityCertification(store, input) {
   };
 }
 
+export function evaluateOllamaVisionCertification(store, input) {
+  const normalizedStore = validateCertificationStore(store);
+  const subject = createCertificationSubject(input);
+  const { ollamaVision, providerKind, publicModelId } = subject;
+  const expectedFingerprint = computeOllamaVisionFingerprint(subject);
+  const receipts = normalizedStore.visionReceipts;
+  const receipt = providerKind === "ollama-chat" && supportsOllamaVision(ollamaVision) &&
+    receipts && Object.hasOwn(receipts, publicModelId) ? receipts[publicModelId] : undefined;
+  if (normalizedStore.pendingDeactivations?.includes(publicModelId)) {
+    return { status: "pending", publicModelId, expectedFingerprint };
+  }
+  if (!receipt) return { status: "missing", publicModelId, expectedFingerprint };
+  return {
+    status: receipt.fingerprint === expectedFingerprint ? "valid" : "stale",
+    publicModelId,
+    expectedFingerprint,
+    receipt,
+  };
+}
+
 /** Remove a previous pass before starting any new live certification probes. */
 export async function invalidateModelCertification(storePath, input) {
   const subject = createCertificationSubject(input);
   const store = await readCertificationStore(storePath);
-  if (!Object.hasOwn(store.receipts, subject.publicModelId)) return false;
+  if (!Object.hasOwn(store.receipts, subject.publicModelId) &&
+    !Object.hasOwn(store.visionReceipts ?? {}, subject.publicModelId)) return false;
   delete store.receipts[subject.publicModelId];
+  if (store.visionReceipts) delete store.visionReceipts[subject.publicModelId];
   await writeCertificationStoreAtomic(storePath, store);
   return true;
 }
@@ -513,6 +570,7 @@ export async function commitModelCertificationDeactivation(
   }
   for (const publicModelId of normalizedIds) {
     delete store.receipts[publicModelId];
+    if (store.visionReceipts) delete store.visionReceipts[publicModelId];
   }
   store.probeAuthorizations = [
     ...new Set([...(store.probeAuthorizations ?? []), ...normalizedIds]),
@@ -536,7 +594,10 @@ export async function clearModelCertificationDeactivation(
       throw new Error("Certification deactivation was not staged for every requested model");
     }
     // A published text-only recovery must not resurrect a previous tool grant.
-    for (const modelId of normalizedIds) delete store.receipts[modelId];
+    for (const modelId of normalizedIds) {
+      delete store.receipts[modelId];
+      if (store.visionReceipts) delete store.visionReceipts[modelId];
+    }
   }
   const remaining = (store.pendingDeactivations ?? []).filter(
     (publicModelId) => !removed.has(publicModelId),
@@ -581,12 +642,15 @@ export async function assertModelCertificationRequestAllowed(
     requiresDirectReceipt = false,
     requiresEfficientFidelityReceipt = false,
     requiredDirectFingerprint,
+    requiresVisionReceipt = false,
+    requiredVisionFingerprint,
   } = {},
 ) {
   for (const [name, value] of Object.entries({
     certificationRequest,
     requiresDirectReceipt,
     requiresEfficientFidelityReceipt,
+    requiresVisionReceipt,
   })) {
     if (typeof value !== "boolean") {
       throw new TypeError(`${name} must be a boolean`);
@@ -601,6 +665,12 @@ export async function assertModelCertificationRequestAllowed(
     (!requiresDirectReceipt || certificationRequest || typeof requiredDirectFingerprint !== "string" ||
       requiredDirectFingerprint.length !== 71 || !FINGERPRINT_PATTERN.test(requiredDirectFingerprint))) {
     throw new TypeError("requiredDirectFingerprint requires an ordinary Direct receipt check and an exact fingerprint");
+  }
+  if (requiresVisionReceipt
+    ? certificationRequest || typeof requiredVisionFingerprint !== "string" ||
+      requiredVisionFingerprint.length !== 71 || !FINGERPRINT_PATTERN.test(requiredVisionFingerprint)
+    : requiredVisionFingerprint !== undefined) {
+    throw new TypeError("Vision receipt checks require an ordinary request and an exact fingerprint");
   }
   const normalizedId = requireSingleLine(
     publicModelId,
@@ -632,6 +702,14 @@ export async function assertModelCertificationRequestAllowed(
         "The selected model has no active Efficient Fidelity certification receipt",
       );
     }
+    if (requiresVisionReceipt) {
+      const visionReceipt = Object.hasOwn(store.visionReceipts ?? {}, normalizedId)
+        ? store.visionReceipts[normalizedId]
+        : undefined;
+      if (visionReceipt?.fingerprint !== requiredVisionFingerprint) {
+        throw new Error("The selected model has no active Ollama vision certification receipt");
+      }
+    }
     return;
   }
   throw new Error(
@@ -647,6 +725,14 @@ export async function recordPassedCertification(
   { now = new Date() } = {},
 ) {
   const subject = createCertificationSubject(input);
+  const receipt = createDirectReceipt(subject, gates, now);
+  const store = await readCertificationStore(storePath);
+  store.receipts[subject.publicModelId] = receipt;
+  await writeCertificationStoreAtomic(storePath, store);
+  return receipt;
+}
+
+function createDirectReceipt(subject, gates, now) {
   if (subject.providerKind === "ollama-chat" && !supportsOllamaTools(subject.capabilities)) {
     throw new Error("The local Ollama model has no reviewed tool protocol identity");
   }
@@ -659,15 +745,53 @@ export async function recordPassedCertification(
       "Efficient Fidelity must be recorded only after a valid direct certification",
     );
   }
-  const store = await readCertificationStore(storePath);
-  const receipt = {
+  return {
     fingerprint: computeCertificationFingerprint(subject),
     passedAt: normalizePassedAt(now),
     gates: normalizedGates,
   };
-  store.receipts[subject.publicModelId] = receipt;
+}
+
+function createVisionReceipt(subject, gates, now) {
+  if (subject.providerKind !== "ollama-chat" || !supportsOllamaVision(subject.ollamaVision)) {
+    throw new Error("Ollama vision certification requires a reviewed local model identity");
+  }
+  return {
+    fingerprint: computeOllamaVisionFingerprint(subject),
+    passedAt: normalizePassedAt(now),
+    gates: normalizeVisionGates(gates),
+  };
+}
+
+export async function recordPassedOllamaVisionCertification(
+  storePath,
+  input,
+  gates,
+  { now = new Date() } = {},
+) {
+  const subject = createCertificationSubject(input);
+  const receipt = createVisionReceipt(subject, gates, now);
+  const store = await readCertificationStore(storePath);
+  store.visionReceipts = { ...store.visionReceipts, [subject.publicModelId]: receipt };
   await writeCertificationStoreAtomic(storePath, store);
   return receipt;
+}
+
+export async function recordPassedOllamaCertification(
+  storePath,
+  input,
+  { directGates, visionGates },
+  { now = new Date() } = {},
+) {
+  const subject = createCertificationSubject(input);
+  const directReceipt = createDirectReceipt(subject, directGates, now);
+  const visionReceipt = createVisionReceipt(subject, visionGates, now);
+  // A dual-capability pass publishes both outcomes in one atomic store write.
+  const store = await readCertificationStore(storePath);
+  store.receipts[subject.publicModelId] = directReceipt;
+  store.visionReceipts = { ...store.visionReceipts, [subject.publicModelId]: visionReceipt };
+  await writeCertificationStoreAtomic(storePath, store);
+  return { directReceipt, visionReceipt };
 }
 
 /** Add the search grant without weakening or replacing a valid direct grant. */

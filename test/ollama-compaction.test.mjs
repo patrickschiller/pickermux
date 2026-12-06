@@ -96,13 +96,29 @@ function checkpointOf(result) {
   return item;
 }
 
-function assertError(result, status, code) {
+function assertError(result, status, code, diagnostic) {
   assert.equal(result.status, status);
-  assert.equal(JSON.parse(result.body).error.code, code);
+  const { error } = JSON.parse(result.body);
+  assert.equal(error.code, code);
+  if (diagnostic) assert.ok(error.message.endsWith(`(${diagnostic})`), error.message);
   assert.doesNotMatch(result.body, /pickermux\.compaction\.|canary|response\.completed/u);
 }
 
-async function harness(t, { limits } = {}) {
+function summaryPrompt({ body }) {
+  const [instruction, transcript] = body.messages;
+  assert.equal(instruction.role, "system");
+  assert.equal(transcript.role, "user");
+  assert.ok(transcript.content.endsWith(instruction.content));
+  return {
+    instruction: instruction.content,
+    transcript: JSON.parse(transcript.content.slice(0, -instruction.content.length)),
+  };
+}
+
+async function harness(t, {
+  limits, contextWindow = 16_384, thinking = {}, versionForCheck = () => VERSION,
+  onAdmission = async () => {},
+} = {}) {
   const calls = [];
   const admissions = [];
   const fixtures = [];
@@ -111,7 +127,7 @@ async function harness(t, { limits } = {}) {
   const upstream = http.createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/api/version") {
       versionChecks += 1;
-      sendJson(response, { version: VERSION });
+      sendJson(response, { version: versionForCheck(versionChecks) });
       return;
     }
     const data = [];
@@ -129,7 +145,7 @@ async function harness(t, { limits } = {}) {
     ollamaCapabilities: {
       ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL, ollamaVersion: VERSION, ollamaModelDigest: DIGEST,
     },
-    model: { contextWindow: 16_384 }, compactionModelHash: "synthetic-model-hash",
+    model: { contextWindow }, compactionModelHash: "synthetic-model-hash", ...thinking,
   };
   const routes = new Map([
     [MODEL, route],
@@ -139,7 +155,10 @@ async function harness(t, { limits } = {}) {
   const proxy = createResponsesProxy({
     compactionSecret: SECRET, nativeBaseUrl: `${baseUrl}/v1`, limits,
     registry: { resolve: (model) => routes.get(model) },
-    externalRequestGate: async (admission) => { admissions.push(admission); },
+    externalRequestGate: async (admission) => {
+      admissions.push(admission);
+      await onAdmission(admission, admissions.length);
+    },
     credentialResolver: async () => { credentialReads += 1; return "provider-credential-canary"; },
   });
   const bridgeUrl = await listen(t, http.createServer((request, response) => void proxy(request, response, request.url)));
@@ -281,12 +300,175 @@ test("Ollama V2 compaction never emits a checkpoint for a tool reply or truncate
     }] } }),
     reply("truncated-output-canary", { done_reason: "length" }),
   );
-  for (let index = 0; index < 2; index += 1) {
-    assertError(await proxy.send(compact()), 502, "COMPACTION_FAILED");
-  }
+  assertError(await proxy.send(compact()), 502, "COMPACTION_FAILED");
+  assertError(await proxy.send(compact()), 502, "COMPACTION_FAILED", "OLLAMA_COMPACTION_OUTPUT_LIMIT");
   assert.equal(proxy.calls.length, 2);
-  assert.ok(proxy.calls.every(({ body }) => body.stream === false && body.tools === undefined));
+  assert.ok(proxy.calls.every(({ body }) => body.stream === false && body.tools === undefined &&
+    body.options.num_predict === 2_048));
   assert.equal(proxy.credentialReads, 0);
+});
+
+const LIMITED_REPLY = reply("partial-summary-canary", {
+  done_reason: "length", prompt_eval_count: 50_000, eval_count: 4_096,
+});
+
+test("Ollama V2 compaction retries a valid output-limited summary once with more headroom", async (t) => {
+  const proxy = await harness(t, { contextWindow: 65_536 });
+  const toolOutput = 'fixture line: "first value"\n'.repeat(1_500);
+  const history = [...HISTORY.slice(0, -1), { ...HISTORY.at(-1), output: toolOutput }];
+  proxy.fixtures.push(LIMITED_REPLY, reply(SUMMARY, { prompt_eval_count: 50_000, eval_count: 12 }));
+  const result = await proxy.send(compact([...history, TRIGGER]));
+  const checkpoint = checkpointOf(result);
+  assert.doesNotMatch(result.body, /partial-summary-canary/u);
+  assert.equal(proxy.calls.length, 2);
+  assert.equal(proxy.versionChecks, 2);
+  assert.ok(proxy.admissions.length >= 2);
+  for (const admission of proxy.admissions) {
+    assert.equal(admission.publicModelId, MODEL);
+    assert.equal(admission.requiresDirectReceipt, true);
+    assert.equal(admission.requiredDirectFingerprint, FINGERPRINT);
+  }
+  const [original, retry] = proxy.calls;
+  for (const { body, headers, path } of proxy.calls) {
+    assert.equal(path, "/api/chat");
+    assert.equal(body.model, WIRE_MODEL);
+    assert.equal(body.stream, false);
+    assert.equal(body.think, false);
+    assert.equal(body.options.num_ctx, 65_536);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.truncate, false);
+    assert.equal(body.shift, false);
+    assert.equal(headers.authorization, undefined);
+    assert.equal(headers.cookie, undefined);
+    assert.equal(headers["content-length"], String(Buffer.byteLength(JSON.stringify(body))));
+  }
+  assert.deepEqual(proxy.calls.map(({ body }) => body.options.num_predict), [4_096, 8_192]);
+  const before = summaryPrompt(original);
+  const after = summaryPrompt(retry);
+  assert.equal(before.transcript.input.at(-1).output, toolOutput);
+  assert.deepEqual(after.transcript, before.transcript);
+  assert.match(before.instruction, /\b500 words or fewer\b/u);
+  assert.match(after.instruction, /\b300 words or fewer\b/u);
+  assert.doesNotMatch(JSON.stringify(retry), /partial-summary-canary|native-header-canary|harness-metadata-canary|tool-schema-canary/u);
+
+  const replay = await proxy.send({ model: MODEL, input: [checkpoint] });
+  assert.equal(replay.status, 200);
+  assert.ok(proxy.calls[2].body.messages.some(({ role, content }) => role === "assistant" && content.includes(SUMMARY)));
+  assert.doesNotMatch(JSON.stringify(proxy.calls[2]), /partial-summary-canary/u);
+  assert.equal(proxy.credentialReads, 0);
+});
+
+test("Ollama V2 compaction does not retry unknown or incomplete provider replies", async (t) => {
+  const proxy = await harness(t, { contextWindow: 65_536 });
+  for (const [fixture, diagnostic] of [
+    [reply("wrong-model-canary", { model: `sha256:${"d".repeat(64)}:local`, done_reason: "length" })],
+    [reply("partial-summary-canary", { done: false, done_reason: "length" })],
+    [reply("", { done_reason: "length", message: { role: "assistant", content: "", tool_calls: [{
+      function: { index: 0, name: "unapproved-call-canary", arguments: {} },
+    }] } })],
+    [(response) => sendJson(response, { error: "provider-error-canary" }, 500)],
+    [reply("", { message: { role: "assistant", content: " \n\t", thinking: "thinking-canary" } }),
+      "OLLAMA_COMPACTION_EMPTY_SUMMARY"],
+    [reply("s".repeat(16 * 1024 + 1)), "OLLAMA_COMPACTION_SUMMARY_TOO_LARGE"],
+  ]) {
+    const callsBefore = proxy.calls.length;
+    proxy.fixtures.push(fixture);
+    const result = await proxy.send(compact());
+    assertError(result, 502, "COMPACTION_FAILED", diagnostic);
+    assert.doesNotMatch(result.body, /OLLAMA_COMPACTION_OUTPUT_LIMIT/u);
+    assert.equal(proxy.calls.length, callsBefore + 1);
+  }
+  assert.equal(proxy.credentialReads, 0);
+});
+
+test("Ollama V2 compaction fails closed when the replacement summary also reaches its limit", async (t) => {
+  const proxy = await harness(t, { contextWindow: 65_536 });
+  proxy.fixtures.push(LIMITED_REPLY, LIMITED_REPLY);
+  assertError(await proxy.send(compact()), 502, "COMPACTION_FAILED", "OLLAMA_COMPACTION_OUTPUT_LIMIT");
+  assert.equal(proxy.calls.length, 2);
+  assert.equal(proxy.versionChecks, 2);
+});
+
+test("Ollama V2 compaction rechecks Direct certification and runtime before resending", async (t) => {
+  for (const [label, revokedAt, changedVersion, checks, code] of [
+    ["revoked before checking the provider", 2, false, 1, "MODEL_CERTIFICATION_PENDING"],
+    ["revoked after checking the provider", 3, false, 2, "MODEL_CERTIFICATION_PENDING"],
+    ["changed Ollama version", undefined, true, 2, "OLLAMA_TOOL_IDENTITY_CHANGED"],
+  ]) {
+    await t.test(label, async (t) => {
+      const proxy = await harness(t, {
+        contextWindow: 65_536,
+        versionForCheck: (count) => changedVersion && count > 1 ? "0.40.19" : VERSION,
+        onAdmission: async (_admission, count) => {
+          if (count === revokedAt) throw new Error("receipt-revoked-canary");
+        },
+      });
+      proxy.fixtures.push(LIMITED_REPLY);
+      assertError(await proxy.send(compact()), 503, code);
+      assert.equal(proxy.calls.length, 1);
+      assert.equal(proxy.versionChecks, checks);
+      for (const admission of proxy.admissions) {
+        assert.equal(admission.requiresDirectReceipt, true);
+        assert.equal(admission.requiredDirectFingerprint, FINGERPRINT);
+      }
+    });
+  }
+});
+
+test("Ollama V2 compaction chooses the least measured effort without changing ordinary inference", async (t) => {
+  for (const [label, ollamaThinkByEffort, expected] of [
+    ["mandatory thinking", { low: "low", medium: "medium", max: "max" }, "low"],
+    ["optional thinking", { none: false, low: "low", max: "max" }, false],
+  ]) {
+    await t.test(label, async (t) => {
+      const proxy = await harness(t, {
+        contextWindow: 65_536,
+        thinking: {
+          reasoningEffort: "max",
+          reasoningEfforts: Object.keys(ollamaThinkByEffort),
+          ollamaThinkByEffort,
+        },
+      });
+      checkpointOf(await proxy.send(compact(undefined, { reasoning: { effort: "max" } })));
+      assert.equal(proxy.calls[0].body.think, expected);
+
+      const ordinary = await proxy.send({
+        model: MODEL, input: [USER], reasoning: { effort: "max" }, max_output_tokens: 300,
+      });
+      assert.equal(ordinary.status, 200);
+      assert.equal(proxy.calls[1].body.think, "max");
+      assert.equal(proxy.calls[1].body.options.num_predict, 300);
+    });
+  }
+});
+
+test("Ollama V2 compaction recovery shares the first summary's total deadline", { timeout: 5_000 }, async (t) => {
+  const totalTimeout = 10_000;
+  const proxy = await harness(t, {
+    contextWindow: 65_536,
+    limits: { upstreamHeadersTimeoutMs: 2_000, upstreamTotalTimeoutMs: totalTimeout },
+  });
+  let now = performance.now();
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const initial = Promise.withResolvers();
+  const retry = Promise.withResolvers();
+  proxy.fixtures.push(initial.resolve, retry.resolve);
+  const pending = proxy.send(compact());
+  const firstResponse = await initial.promise;
+  now += 6_000;
+  t.mock.timers.tick(6_000);
+  sendJson(firstResponse, LIMITED_REPLY);
+
+  const secondResponse = await Promise.race([
+    retry.promise,
+    pending.then(({ status }) => assert.fail(`The compaction returned HTTP ${status} before retrying`)),
+  ]);
+  now += 4_001;
+  t.mock.timers.tick(4_001);
+  sendJson(secondResponse, reply());
+  assertError(await pending, 504, "UPSTREAM_TOTAL_TIMEOUT");
+  assert.equal(proxy.calls.length, 2);
 });
 
 test("Ollama V2 compaction waits for summary headers until the total upstream deadline", async (t) => {

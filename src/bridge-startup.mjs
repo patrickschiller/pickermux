@@ -1,7 +1,7 @@
 import { validateBridgeConfig } from "./bridge-config.mjs";
 import { discoverBridgeModels } from "./bridge-discovery.mjs";
 import { resolveModelCapabilitySlugs } from "./certification-runner.mjs";
-import { supportsOllamaTools } from "./ollama-capabilities.mjs";
+import { supportsOllamaTools, supportsOllamaVision } from "./ollama-capabilities.mjs";
 import { buildProviderRegistry } from "./provider-registry.mjs";
 
 /** Bind local startup routes to live identity before accepting probe or tool traffic. */
@@ -53,7 +53,10 @@ export async function buildBridgeStartupRegistry({
       return discovery.models.filter((live) => {
         const model = configured.get(live?.id);
         return model && live.providerId === provider.id && live.upstreamId === model.id &&
-          live.contextWindow === model.contextWindow && supportsOllamaTools(live.capabilities);
+          live.contextWindow === model.contextWindow &&
+          (supportsOllamaTools(live.capabilities) ||
+            (live.providerKind === provider.kind && live.providerBaseUrl === provider.baseUrl &&
+              supportsOllamaVision(live.ollamaVision)));
       });
     } catch {
       return [];
@@ -96,6 +99,7 @@ export async function buildBridgeStartupRegistry({
     mixedCatalog: catalog,
     discoveredModels,
     certifiedModelSlugs: grants.certifiedModelSlugs,
+    visionModelSlugs: grants.visionModelSlugs,
     codexClientVersion,
   });
 }

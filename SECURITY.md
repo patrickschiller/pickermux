@@ -104,9 +104,27 @@ local digest. A digest or version mismatch closes the tool route.
 
 The adapter sends only function declarations and matching history authorized
 for that request. It validates model tool calls before returning them to
-Codex for execution. Codex controls sandbox and approval. Unsupported
-responses use fixed redacted errors. Token telemetry carries counts and a
-generation duration.
+Codex for execution. Before sending a response for an ordinary request with
+optional tools, the adapter can discard the entire response containing an
+unadvertised call. It rechecks the certified server version and repeats
+inference once, adding only fixed guidance to the validated request. Codex
+controls sandbox and approval. Unsupported responses use fixed redacted
+errors. Token telemetry carries counts and a generation duration.
+
+For Ollama context compaction, only a fully validated terminal reply that
+reached the output limit permits a retry. The bridge checks the Direct
+receipt and runtime again and uses the same pinned model, tool-free
+transcript and total deadline. It seals a checkpoint only after validating
+a complete summary. The diagnostic is a fixed code drawn from the
+compaction outcome.
+
+Image attachments require separate certification for the exact local digest,
+endpoint, Ollama version, context, thinking profile and Codex version. The
+adapter accepts only canonical inline PNG, JPEG, and WebP data in user
+messages within the request size limit. It checks the image container header
+without decoding pixels, strips Codex’s local path label, and sends the bytes
+to the pinned local model. PickerMux opens no image URLs or file references.
+Receipt or runtime mismatch prevents forwarding.
 
 The menu's local provider selector accepts a provider kind, a loopback port,
 and bounded Ollama model entries. It stores both reviewed presets in the
@@ -411,7 +429,8 @@ identity. The endpoint displays a bounded tail of model-supplied thinking
 only during the companion’s explicit, short-lived display lease. Lease
 revocation, expiry, and request completion clear that text from the live
 tracker. PickerMux keeps it out of status, durable telemetry, and logs. The
-companion renders this provider-generated text as plain text.
+companion renders this provider-generated text as plain text in a separate
+window. Closing the window or turning off the display revokes the lease.
 
 The explicit Config reset clears only accumulated counts and retains the
 last model request. The usage directory is private (`0700`) and the usage file
