@@ -157,13 +157,18 @@ receipt and valid request schemas. Unrecognized output records are rejected.
 
 For Codex V2 context compaction, the adapter accepts a bare trailing
 `compaction_trigger` on full replay for an Ollama route with a matching
-Direct receipt and verified server identity. PickerMux sends one bounded,
+Direct receipt and verified server identity. PickerMux sends a bounded,
 nonstreaming summary request to the pinned model on loopback. The validated
 transcript is quoted as data with tool names and result text. The request
 omits tool schemas, credentials, replay IDs, and message annotations. The
-full summary request must finish within the configured total upstream
-deadline. Ordinary tool requests continue through the existing Direct gate
-and use the usual upstream header deadline.
+summary uses the lowest advertised thinking setting from the certified
+profile. When thinking can be disabled, the initial output ceiling is
+4,096 tokens, subject to the existing context-based cap. A validated
+terminal response with `done_reason: "length"` permits one retry with a
+more concise instruction and a higher ceiling of 8,192 tokens, subject
+to the same context cap. PickerMux rechecks the exact Direct receipt and
+Ollama version and keeps the original transcript and total upstream
+deadline. Routes with mandatory thinking retain their existing ceiling.
 
 A valid summary becomes an encrypted compaction item authenticated to the
 installation and exact source route. Only that route can restore the item

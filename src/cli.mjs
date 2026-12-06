@@ -289,6 +289,8 @@ Setup and install automatically certify eligible providers without a valid recei
 Ollama certification runs only when explicitly requested. It independently
 checks tool calls and inline image attachments on eligible models at every
 offered reasoning level. Image inputs use the exact certified local model.
+Ollama context compaction can retry a validated output-limit failure once
+with a larger summary budget on the same certified route.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
 Native Guardian reviews can consume authenticated compacted LM Studio context.
 Completed review streams retain known native metadata and timing events.

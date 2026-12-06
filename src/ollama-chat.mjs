@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { TextDecoder } from "node:util";
 
+import { CompactionError, MAX_COMPACTION_SUMMARY_BYTES } from "./lmstudio-compaction.mjs";
 import { normalizeOllamaModelDigest } from "./ollama-capabilities.mjs";
 import { ollamaImageBase64 } from "./ollama-image.mjs";
 import {
@@ -730,10 +731,20 @@ export function projectOllamaCompactionSummary(buffer, wireModel) {
   responseAssert(isPinnedWireModel(wireModel));
   const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
   const { value } = readChunk(source, wireModel);
-  responseAssert(value.done && value.done_reason === "stop");
+  responseAssert(value.done);
+  if (value.done_reason === "length") {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_OUTPUT_LIMIT" });
+  }
+  const summary = value.message.content;
+  if (!summary.trim()) {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_EMPTY_SUMMARY" });
+  }
+  if (Buffer.byteLength(summary) > MAX_COMPACTION_SUMMARY_BYTES) {
+    throw new CompactionError({ response: true, diagnostic: "OLLAMA_COMPACTION_SUMMARY_TOO_LARGE" });
+  }
   const usage = terminalUsage(value, Boolean(value.message.thinking));
   return {
-    summary: value.message.content,
+    summary,
     ...(usage ? {
       usage: Object.fromEntries(Object.entries(usage).filter(([, count]) => count !== null)),
     } : {}),

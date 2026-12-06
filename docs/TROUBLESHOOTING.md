@@ -237,9 +237,18 @@ remains.
 
 Supported V2 compaction uses the same Direct-certified Ollama model.
 `INVALID_COMPACTION_REQUEST` indicates an unsupported compaction request.
-`COMPACTION_FAILED` indicates that PickerMux could not finish the summary
-or produce its checkpoint. Give the app and backend versions and fixed
-error code when reporting a failure. Keep the chat and summary private.
+`COMPACTION_FAILED` means the previous chat history was retained. A fixed
+diagnostic in the error message can explain the failure.
+
+| Diagnostic | Meaning |
+| --- | --- |
+| `OLLAMA_COMPACTION_OUTPUT_LIMIT` | Ollama reached its output limit. If a larger summary budget fits the configured context, PickerMux retries once before returning this error. |
+| `OLLAMA_COMPACTION_EMPTY_SUMMARY` | Ollama stopped without visible summary text. |
+| `OLLAMA_COMPACTION_SUMMARY_TOO_LARGE` | The summary exceeds the checkpoint's byte limit. |
+
+If the failure persists, start a new chat with a short handoff recording
+what ran and what remains. Give the app and backend versions and the fixed
+diagnostic when reporting a failure. Keep the chat and summary private.
 [Ollama context compaction](CONFIGURATION.md#ollama-context-compaction).
 
 ## An Ollama request fails while generating

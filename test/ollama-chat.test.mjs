@@ -6,8 +6,10 @@ import {
   createOllamaChatSseTransformer,
   ollamaToolCallDiagnostic,
   prepareOllamaChatRequest,
+  projectOllamaCompactionSummary,
   transformOllamaChatJson,
 } from "../src/ollama-chat.mjs";
+import { MAX_COMPACTION_SUMMARY_BYTES, compactionDiagnostic } from "../src/lmstudio-compaction.mjs";
 import { normalizeLmStudioToolRequest } from "../src/tool-normalization.mjs";
 
 const upstreamModel = "gemma3:4b";
@@ -587,6 +589,40 @@ test("Ollama verifies optional Codex result names against the paired public func
   const projected = JSON.parse(createOllamaChatRequest(normalized, toolsRoute, { allowTools: true, toolCodec }));
   assert.equal(projected.messages.at(-1).tool_name, functionTool.name);
   assert.doesNotMatch(JSON.stringify(projected), /"namespace"|call_private|fco_private/u);
+});
+
+test("Ollama compaction diagnoses only validated pinned terminal frames", () => {
+  const visible = "A concise continuation summary.";
+  const project = (value) => projectOllamaCompactionSummary(Buffer.from(JSON.stringify(value)), wireModel);
+  const options = { model: wireModel };
+  const { summary, usage } = project(completed(visible, options));
+  assert.equal(summary, visible);
+  assert.equal(usage.total_tokens, 22);
+  const fullSize = "ä".repeat(MAX_COMPACTION_SUMMARY_BYTES / 2);
+  assert.equal(project(completed(fullSize, options)).summary, fullSize);
+  for (const [frame, expected] of [
+    [completed("private-canary", { ...options, done_reason: "length" }), "OLLAMA_COMPACTION_OUTPUT_LIMIT"],
+    [completed("", { ...options, done_reason: "length" }), "OLLAMA_COMPACTION_OUTPUT_LIMIT"],
+    [completed("  \n", {
+      ...options, message: { role: "assistant", content: "  \n", thinking: "private-canary" },
+    }), "OLLAMA_COMPACTION_EMPTY_SUMMARY"],
+    [completed(fullSize + "ä", options), "OLLAMA_COMPACTION_SUMMARY_TOO_LARGE"],
+    [completed("", { done_reason: "length" }), undefined],
+    [record("", options), undefined],
+    [completed("", { ...options, done_reason: "unknown" }), undefined],
+    [completed("", {
+      ...options,
+      done_reason: "length",
+      message: { role: "assistant", content: "", tool_calls: [{ name: "private-canary" }] },
+    }), undefined],
+    [{ error: "private-canary" }, undefined],
+  ]) {
+    assert.throws(() => project(frame), (error) => {
+      assert.equal(compactionDiagnostic(error), expected);
+      assert.doesNotMatch(error.message, /private-canary/u);
+      return true;
+    });
+  }
 });
 
 test("Ollama translates JSON and reports the native generation time with token counts", () => {

@@ -17,6 +17,12 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Give long Ollama summaries more room and use the lowest available
+  thinking setting. Retry a validated output-limit failure once with the
+  same certified model and a larger bounded budget when available.
+
 ## [0.54.0] - 2026-12-06
 
 ### Added

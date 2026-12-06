@@ -111,6 +111,13 @@ inference once, adding only fixed guidance to the validated request. Codex
 controls sandbox and approval. Unsupported responses use fixed redacted
 errors. Token telemetry carries counts and a generation duration.
 
+For Ollama context compaction, only a fully validated terminal reply that
+reached the output limit permits a retry. The bridge checks the Direct
+receipt and runtime again and uses the same pinned model, tool-free
+transcript and total deadline. It seals a checkpoint only after validating
+a complete summary. The diagnostic is a fixed code drawn from the
+compaction outcome.
+
 Image attachments require separate certification for the exact local digest,
 endpoint, Ollama version, context, thinking profile and Codex version. The
 adapter accepts only canonical inline PNG, JPEG, and WebP data in user

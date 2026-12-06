@@ -245,12 +245,16 @@ history, so long conversations that contain images may require a new chat.
 ### Ollama context compaction
 
 When Codex asks to compact a long chat with a Direct-certified Ollama model,
-PickerMux sends one bounded summary request to the same pinned local model.
+PickerMux sends a bounded summary request to the same pinned local model.
 The supported Codex V2 request carries replayed text and validated tool
 history as data. The summary request has no tool definitions or execution
-authority. A complete, nonempty summary becomes an authenticated, encrypted
-checkpoint that Codex can replay on the same PickerMux installation and model
-configuration. If the summary fails, Codex retains the previous history.
+authority. PickerMux uses the lowest thinking setting in the certified
+model's profile for the summary. If Ollama reaches the output limit and
+PickerMux can increase the summary budget within the configured context,
+PickerMux rechecks certification and retries once within the same request
+deadline. A complete, nonempty summary becomes an authenticated, encrypted
+checkpoint that Codex can replay on the same PickerMux installation and
+model configuration. If the summary fails, Codex retains the previous history.
 
 Existing matching Direct receipts can be reused. Tool certification and
 context compaction test different operations. Summaries can omit details

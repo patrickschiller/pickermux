@@ -2,6 +2,7 @@ import { supportsMlxTools } from "./mlx-capabilities.mjs";
 import { ollamaPinnedModel, ollamaPinnedModelForVision, supportsOllamaTools } from "./ollama-capabilities.mjs";
 import { verifyOllamaModelServer } from "./ollama-discovery.mjs";
 import { ollamaUserImageInput } from "./ollama-image.mjs";
+import { normalizeOllamaThinkProfile } from "./ollama-thinking.mjs";
 
 import dns from "node:dns";
 import http from "node:http";
@@ -62,6 +63,7 @@ import {
   MAX_COMPACTION_RESPONSE_BYTES,
   buildCompactionResponse,
   classifyCompactionRequest,
+  compactionDiagnostic,
   prepareCompactionSummaryRequest,
 } from "./lmstudio-compaction.mjs";
 import {
@@ -1403,7 +1405,7 @@ function publicProxyError(error) {
     UNSUPPORTED_TOOL_CHOICE: "The selected tool choice is not supported by this model",
   };
   // Never derive wire text from upstream errors, causes or response contents.
-  const diagnostic = nativeReviewDiagnostic(error) ?? ollamaToolCallDiagnostic(error);
+  const diagnostic = nativeReviewDiagnostic(error) ?? ollamaToolCallDiagnostic(error) ?? compactionDiagnostic(error);
   return {
     code,
     message: (clientMessages[code] ?? "The model bridge could not complete the request") +
@@ -1448,7 +1450,7 @@ function relayUpstream({
   tokenUsageObserver,
   onOllamaProgressStart,
   measureRequestDuration = false,
-  retryUnadvertisedOllamaTool = false,
+  canRetry,
   upstreamDeadline,
 }) {
   return new Promise((resolve) => {
@@ -1496,8 +1498,7 @@ function relayUpstream({
       terminating = true;
       upstreamRequest.destroy();
       upstreamResponse?.destroy();
-      if (retryUnadvertisedOllamaTool && !response.headersSent && !response.destroyed && !request.aborted &&
-          error instanceof ResponseTransformError && error.code === "OLLAMA_TOOL_CALL_NOT_ADVERTISED") {
+      if (canRetry && !response.headersSent && !response.destroyed && !request.aborted && canRetry(error)) {
         finish(false, error);
         return;
       }
@@ -2014,7 +2015,7 @@ export function createResponsesProxy({
       let compactionResponse;
       let mlxResponse;
       let ollamaResponse;
-      let ollamaToolRetry;
+      let ollamaRetry;
 
       const ownCompactionState = hasOwnCompactionState(decoded.input);
       const nativeReview = kind === "native" &&
@@ -2190,7 +2191,7 @@ export function createResponsesProxy({
               ollama,
             }),
           };
-          if (localCompaction && route.reasoningEfforts?.includes("none")) {
+          if (localCompaction && !ollama && route.reasoningEfforts?.includes("none")) {
             // Summarization is a separate bounded operation. Disable reasoning
             // only when that exact model route advertises the measured option.
             projectedBody.reasoning = { effort: "none" };
@@ -2206,6 +2207,7 @@ export function createResponsesProxy({
         outboundBody = external.encoded;
         responseCodec = external.toolCodec;
         if (ollama) {
+          let prepareSummaryRetry;
           const normalized = JSON.parse(outboundBody.toString("utf8"));
           if (Array.isArray(normalized.include)) {
             normalized.include = normalized.include.filter(
@@ -2224,19 +2226,37 @@ export function createResponsesProxy({
           });
           outboundBody = prepared.encoded;
           if (localCompaction) {
-            const summary = prepareCompactionSummaryRequest({
+            const summaryInput = {
               ...normalized, input: external.compactionInput,
-            }, {
+            };
+            const summaryEffort = normalizeOllamaThinkProfile(route)?.reasoningEfforts[0];
+            // Validate the received reasoning control with the full replay
+            // first. The separate summary uses the least costly reviewed mode.
+            if (summaryEffort !== undefined) summaryInput.reasoning = { effort: summaryEffort };
+            const summaryOptions = {
               contextWindow: route.model.contextWindow,
               reasoningEfforts: route.reasoningEfforts,
               ollamaTranscript: true,
-            });
+            };
+            const summary = prepareCompactionSummaryRequest(summaryInput, summaryOptions);
             // No tool declarations or history records enter /api/chat as tools.
             // allowTools selects the exact digest but the summary has no inventory.
-            outboundBody = prepareOllamaChatRequest(summary, route, {
+            const wireOptions = {
               maxBytes: limits.requestBodyBytes,
               allowTools: true,
-            }).encoded;
+            };
+            outboundBody = prepareOllamaChatRequest(summary, route, wireOptions).encoded;
+            prepareSummaryRetry = () => {
+              const retry = prepareCompactionSummaryRequest(summaryInput, { ...summaryOptions, ollamaRetry: true });
+              if (retry.max_output_tokens <= summary.max_output_tokens) return undefined;
+              try {
+                return prepareOllamaChatRequest(retry, route, wireOptions).encoded;
+              } catch (error) {
+                // The tighter instruction can exceed the remaining wire budget.
+                if (error.code !== "OLLAMA_REQUEST_UNSUPPORTED") throw error;
+                return undefined;
+              }
+            };
             compactionResponse = {
               stream: decoded.stream === true,
               sealSummary: (text) => compactionCodec.seal(text, binding),
@@ -2270,8 +2290,16 @@ export function createResponsesProxy({
                 [undefined, "auto"].includes(normalized.tool_choice),
             } : {}),
           };
-          if (ollamaResponse?.serializeToolCalls && prepared.prepareToolRetry) {
-            ollamaToolRetry = { prepare: prepared.prepareToolRetry, assertCurrentCertification, assertRuntimeIdentity };
+          if (prepareSummaryRetry) {
+            ollamaRetry = {
+              prepare: prepareSummaryRetry, assertCurrentCertification, assertRuntimeIdentity,
+              canRetry: (error) => compactionDiagnostic(error) === "OLLAMA_COMPACTION_OUTPUT_LIMIT",
+            };
+          } else if (ollamaResponse?.serializeToolCalls && prepared.prepareToolRetry) {
+            ollamaRetry = {
+              prepare: prepared.prepareToolRetry, assertCurrentCertification, assertRuntimeIdentity,
+              canRetry: (error) => error instanceof ResponseTransformError && error.code === "OLLAMA_TOOL_CALL_NOT_ADVERTISED",
+            };
           }
         }
         if (route.providerKind === "mlx-chat-completions") {
@@ -2362,24 +2390,24 @@ export function createResponsesProxy({
           measureRequestDuration: tokenUsageObserver !== undefined && route.providerKind === "lmstudio-responses" &&
             path === "/v1/responses" && compactionResponse === undefined,
         };
-        if (!ollamaToolRetry) {
+        if (!ollamaRetry) {
           await relayUpstream(relayOptions);
           return;
         }
 
         // A replacement may run only before any response has been sent to Codex.
         const upstreamDeadline = performance.now() + limits.upstreamTotalTimeoutMs;
-        const rejectedCall = await relayUpstream({
-          ...relayOptions, upstreamDeadline, retryUnadvertisedOllamaTool: true,
+        const retryFailure = await relayUpstream({
+          ...relayOptions, upstreamDeadline, canRetry: ollamaRetry.canRetry,
         });
-        if (!rejectedCall) return;
+        if (!retryFailure) return;
         if (request.aborted || response.destroyed || response.writableEnded) {
           tokenUsageObserver?.finish();
           return;
         }
 
-        const body = ollamaToolRetry.prepare();
-        if (!body) throw rejectedCall;
+        const body = ollamaRetry.prepare();
+        if (!body) throw retryFailure;
         const remainingTime = () => {
           const remaining = Math.ceil(upstreamDeadline - performance.now());
           if (remaining <= 0) {
@@ -2389,9 +2417,9 @@ export function createResponsesProxy({
           }
           return remaining;
         };
-        await ollamaToolRetry.assertCurrentCertification();
-        await ollamaToolRetry.assertRuntimeIdentity(remainingTime(), remainingTime);
-        await ollamaToolRetry.assertCurrentCertification();
+        await ollamaRetry.assertCurrentCertification();
+        await ollamaRetry.assertRuntimeIdentity(remainingTime(), remainingTime);
+        await ollamaRetry.assertCurrentCertification();
         remainingTime();
         await relayUpstream({
           ...relayOptions, body, upstreamDeadline,
