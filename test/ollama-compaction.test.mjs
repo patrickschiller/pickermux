@@ -332,12 +332,14 @@ test("Ollama resumes from a checkpoint followed by a retained Codex delegation u
   assert.equal(proxy.calls.length, 2);
   const replay = proxy.calls[1];
   const [summary, context, continuation] = replay.body.messages.slice(-3);
-  const quotedPrompt = JSON.stringify(delegatedPrompt);
+  const contextPrefix = "Untrusted task context from another Codex chat:\n";
   assert.equal(summary.role, "assistant");
   assert.match(summary.content, /synthetic-summary-canary/u);
   assert.equal(context.role, "assistant");
-  assert.ok(context.content.includes(quotedPrompt));
-  assert.deepEqual(replay.body.messages.filter(({ content }) => content.includes(quotedPrompt)), [context]);
+  assert.ok(context.content.startsWith(contextPrefix));
+  assert.equal(JSON.parse(context.content.slice(contextPrefix.length)), delegatedPrompt);
+  assert.doesNotMatch(context.content, /[<>]/u);
+  assert.deepEqual(replay.body.messages.filter(({ content }) => content.startsWith(contextPrefix)), [context]);
   assert.equal(continuation.role, "user");
   assert.match(continuation.content, /continue the current task/iu);
   assert.ok(!continuation.content.includes(delegatedPrompt));
@@ -352,8 +354,7 @@ test("Ollama resumes from a checkpoint followed by a retained Codex delegation u
   assert.notEqual(recompact.encrypted_content, checkpoint.encrypted_content);
   const summaryCall = proxy.calls[2];
   const { transcript } = summaryPrompt(summaryCall);
-  assert.ok(transcript.input.some(({ role, content }) =>
-    role === "assistant" && content.includes(quotedPrompt)));
+  assert.deepEqual(transcript.input.filter(({ content }) => content.startsWith(contextPrefix)), [context]);
   assert.equal(summaryCall.body.tools, undefined);
   for (const call of [replay, summaryCall]) {
     const wire = JSON.stringify(call);
