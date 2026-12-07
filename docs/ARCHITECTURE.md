@@ -511,11 +511,12 @@ explains why a native reviewer can receive the local task's encrypted state.
 
 Only a native `/v1/responses` request with those markers and one bridge
 checkpoint enters `native-review.mjs`. Authentication tries at most 256 current
-external descriptors. It must find exactly one tool-enabled LM Studio route,
-using the original route's complete compaction binding, then pass that source's
-persistent certification gate and verify that the immutable route did not
-change during admission. Missing, stale, tampered, ambiguous and mixed
-checkpoints fail before upstream I/O. No external credential resolver is used.
+external descriptors. It must find exactly one tool-enabled LM Studio or
+Ollama route using the original route's complete compaction binding. Ollama
+requires the exact pinned local model and current Direct receipt fingerprint.
+The source must pass its persistent certification gate and remain current
+during admission. Missing, stale, tampered, ambiguous and mixed checkpoints
+fail before upstream I/O. No external credential resolver is used.
 
 The authenticated summary becomes an explicitly untrusted assistant message
 at the checkpoint's position. The native model, review policy, action, other

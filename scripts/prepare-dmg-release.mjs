@@ -13,6 +13,13 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.55.0": [
+    "- Continue Codex automatic approval review after an Ollama chat compacts. The native reviewer receives the verified summary as untrusted context and returns its own decision.",
+    "- Continue an optional Ollama tool request when the first attempt chooses an unadvertised tool after thinking or short answer text. PickerMux retries once on the same certified model and keeps the local Thinking window live.",
+    "- Includes the earlier fixes for context compaction at the output limit and for task handoffs between Codex chats after compaction.",
+    "- The cumulative installer includes the separate **Show thinking** window, stable menu layout and PNG, JPEG or WebP attachments on certified local Ollama vision models.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+  ],
   "0.54.4": [
     "- Continue an optional Ollama tool request when the model produces short answer text before selecting an unadvertised tool. PickerMux retries once on the same certified model and keeps the local Thinking window live.",
     "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",

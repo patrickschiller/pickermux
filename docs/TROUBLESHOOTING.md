@@ -270,6 +270,11 @@ first 64 KiB of answer text while it validates a retryable stream. The Thinking
 window updates during that time. If the stream exceeds the buffer and has sent
 output to Codex, or Ollama repeats the mistake, PickerMux returns the error.
 
+If an ordinary Ollama request reaches `UPSTREAM_TOTAL_TIMEOUT`, resume
+with a smaller step at a lower Thinking level offered by the same certified
+model. Lower Thinking can reduce generation time. PickerMux keeps the
+configured total limit for the request, including any tool retry.
+
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
@@ -558,6 +563,18 @@ Codex to load the guidance. Matching tool certifications and previously sealed
 compacted history remain valid. Native and text-only model instructions are
 unchanged. If an approved invocation outside the sandbox also fails, continue
 investigating Xcode and CoreSimulator rather than assuming a sandbox cause.
+
+## Automatic approval fails with INVALID_COMPACTION_STATE after Ollama compaction
+
+PickerMux 0.55.0 lets the native automatic reviewer read a PickerMux checkpoint
+from the original Direct-certified Ollama route. Update the app and installed
+backend, reopen Codex and retry the action through the usual approval flow.
+The native reviewer receives the summary as untrusted assistant context
+and decides whether to approve the action.
+
+A rejected checkpoint on 0.55.0 can indicate a changed route or certification.
+Check the selected model and the installed backend version. Automatic review
+sends this context to OpenAI even when the task model is local.
 
 ## Automatic approval fails with COMPACTION_STATE_ROUTE_MISMATCH
 

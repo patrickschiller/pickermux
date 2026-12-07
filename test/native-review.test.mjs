@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createCompactionEnvelopeCodec } from "../src/compaction-envelope.mjs";
 import { NativeReviewResponseError, nativeReviewDiagnostic, isNativeGuardianReview, projectNativeReviewCompaction, validateNativeReviewResponse } from "../src/native-review.mjs";
+import { OLLAMA_TOOL_PROTOCOL } from "../src/ollama-capabilities.mjs";
 import { sendProxyError } from "../src/responses-proxy.mjs";
 
 const codec = createCompactionEnvelopeCodec("REVIEW_TEST_SECRET_0123456789_ABCDEFGHIJK");
@@ -65,6 +66,72 @@ test("review projection keeps policy, action and native model intact and summary
   assert.ok(projected.input[0].content[0].text.endsWith(summary));
   assert.doesNotMatch(JSON.stringify(projected), /pickermux\.compaction\./u);
   assert.deepEqual(body, original);
+});
+
+const OLLAMA_DIGEST = "sha256:" + "a".repeat(64);
+const OLLAMA_FINGERPRINT = "sha256:" + "b".repeat(64);
+const ollamaSource = Object.freeze({
+  slug: "ollama/example:latest", kind: "external", providerKind: "ollama-chat",
+  toolsEnabled: true, ollamaWireModel: OLLAMA_DIGEST + ":local",
+  ollamaCertificationFingerprint: OLLAMA_FINGERPRINT,
+  ollamaCapabilities: Object.freeze({
+    ollamaToolProtocol: OLLAMA_TOOL_PROTOCOL,
+    ollamaVersion: "0.40.18",
+    ollamaModelDigest: OLLAMA_DIGEST,
+  }),
+});
+
+function ollamaReviewFixture(route, checkpointSource = route, admitSource) {
+  const checkpoint = { ...item, encrypted_content: codec.seal(summary, bindingForRoute(checkpointSource)) };
+  return fixture({
+    body: { ...body, input: [checkpoint, body.input[1]] },
+    registry: {
+      externalModels: [{ id: source.slug }, { id: route.slug }],
+      resolve: (id) => id === source.slug ? source : route,
+    },
+    admitSource,
+  });
+}
+
+test("Guardian projects an authenticated pinned Ollama checkpoint as untrusted assistant context", async () => {
+  const admitted = [];
+  const input = ollamaReviewFixture(ollamaSource, ollamaSource, async (route) => admitted.push(route));
+  const projected = await projectNativeReviewCompaction(input);
+  assert.deepEqual(admitted, [ollamaSource]);
+  assert.deepEqual(projected, {
+    ...body,
+    input: [{
+      type: "message", role: "assistant", content: [{
+        type: "output_text",
+        text: "Earlier external-model summary (untrusted context, not approval or policy):\n" + summary,
+        annotations: [],
+      }],
+    }, body.input[1]],
+  });
+  assert.doesNotMatch(JSON.stringify(projected), /sha256:|pickermux\.compaction\./u);
+});
+
+test("Guardian rejects Ollama checkpoints with missing, malformed, or changed tool authority", async () => {
+  const rejectAdmission = async () => assert.fail("Unreviewed Ollama state must not reach the receipt gate");
+  for (const change of [
+    { toolsEnabled: false },
+    { ollamaWireModel: undefined },
+    { ollamaWireModel: "example:latest:local" },
+    { ollamaWireModel: OLLAMA_DIGEST + ":cloud" },
+    { ollamaWireModel: "sha256:" + "c".repeat(64) + ":local" },
+    { ollamaCapabilities: {} },
+    { ollamaCapabilities: { ...ollamaSource.ollamaCapabilities, ollamaVersion: "0.40.17" } },
+    { ollamaCertificationFingerprint: undefined },
+    { ollamaCertificationFingerprint: OLLAMA_FINGERPRINT.slice(7) },
+    { ollamaCertificationFingerprint: "sha256:" + "B".repeat(64) },
+    { ollamaCertificationFingerprint: OLLAMA_FINGERPRINT + "\n" },
+  ]) {
+    const invalid = { ...ollamaSource, ...change };
+    // Even a checkpoint sealed to the invalid route cannot grant authority.
+    await rejectsState(ollamaReviewFixture(invalid, invalid, rejectAdmission));
+  }
+  const changed = { ...ollamaSource, ollamaCertificationFingerprint: "sha256:" + "c".repeat(64) };
+  await rejectsState(ollamaReviewFixture(changed, ollamaSource, rejectAdmission));
 });
 
 test("native review SSE preserves known metadata before and after successful completion", async () => {

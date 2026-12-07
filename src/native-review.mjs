@@ -1,4 +1,5 @@
 import { CompactionEnvelopeError, isCompactionEnvelope } from "./compaction-envelope.mjs";
+import { normalizeOllamaModelDigest, ollamaPinnedModel } from "./ollama-capabilities.mjs";
 
 // The reviewed Guardian fork carries one parent checkpoint. Bound candidate
 // authentication work independently of caller-controlled body and catalog size.
@@ -126,6 +127,16 @@ export function isNativeGuardianReview(headers, body, path) {
       headers["x-codex-guardian"] === "reviewer");
 }
 
+function isReviewedCompactionSource(route, id) {
+  if (route?.slug !== id || route.kind !== "external" || route.toolsEnabled !== true) return false;
+  if (route.providerKind === "lmstudio-responses") return true;
+  if (route.providerKind !== "ollama-chat") return false;
+  const pinnedModel = ollamaPinnedModel(route.ollamaCapabilities);
+  const fingerprint = route.ollamaCertificationFingerprint;
+  return pinnedModel !== undefined && pinnedModel === route.ollamaWireModel &&
+    typeof fingerprint === "string" && normalizeOllamaModelDigest(fingerprint) === fingerprint;
+}
+
 export async function projectNativeReviewCompaction({
   body, registry, codec, bindingForRoute, admitSource,
 }) {
@@ -159,10 +170,7 @@ export async function projectNativeReviewCompaction({
     let route;
     try { route = await registry.resolve(descriptor.id); }
     catch { continue; }
-    if (
-      route?.slug !== descriptor.id || route.kind !== "external" ||
-      route.providerKind !== "lmstudio-responses" || route.toolsEnabled !== true
-    ) continue;
+    if (!isReviewedCompactionSource(route, descriptor.id)) continue;
     let summary;
     try {
       // Authenticate against the original immutable route, never the native

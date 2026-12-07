@@ -24,7 +24,7 @@ or LM Studio.
 
 ## Screenshots
 
-PickerMux 0.52.1 with example Ollama data.
+PickerMux 0.52.1 preview with example Ollama data.
 
 <table>
   <tr>
@@ -170,6 +170,8 @@ Direct-certified Ollama model. PickerMux can retry once when the summary
 reaches its output limit and the model has a larger summary budget. An Ollama
 chat can also continue after Codex passes it a task from another chat. To
 switch a compacted chat to another model, start a new chat with a brief handoff.
+When automatic approval review is enabled, Codex's native reviewer receives
+the authenticated Ollama summary as untrusted context for its decision.
 [Ollama tool certification](docs/CONFIGURATION.md#ollama-tool-certification) ·
 [Ollama context compaction](docs/CONFIGURATION.md#ollama-context-compaction) ·
 [Ollama response errors](docs/TROUBLESHOOTING.md#an-ollama-request-fails-while-generating).

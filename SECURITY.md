@@ -280,8 +280,9 @@ alone cannot authorize projection. Unknown Guardian modes remain blocked.
 For that request only, PickerMux authenticates one parent checkpoint against
 at most 256 current external route candidates, using each exact original model,
 provider, endpoint, context and catalog hash as authenticated data. Exactly one
-current, tool-certified LM Studio route must match. Its persistent certification
-gate must admit the request and its immutable route must still be current.
+current, tool-certified LM Studio or Ollama route must match. Ollama also
+binds its pinned local model selector and exact Direct receipt fingerprint.
+The matched route must pass its persistent certification gate and remain current.
 No provider credentials are resolved and no external provider is contacted.
 The summary replaces only the checkpoint as explicitly untrusted assistant
 context, never as system/developer policy, user authorization or an approval.
