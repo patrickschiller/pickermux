@@ -14,7 +14,8 @@ const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
   "0.55.0": [
-    "- Continue Codex automatic approval review after an Ollama chat compacts. The native reviewer receives the verified summary as untrusted context and returns its own decision.",
+    "- Fix checkpoint validation for Codex automatic approval review after an Ollama chat compacts. The native reviewer receives the verified summary as untrusted context.",
+    "- The native reviewer can still fail with `502 REVIEW_CONTENT_TYPE` before issuing a decision. Affected actions remain blocked.",
     "- Continue an optional Ollama tool request when the first attempt chooses an unadvertised tool after thinking or short answer text. PickerMux retries once on the same certified model and keeps the local Thinking window live.",
     "- Includes the earlier fixes for context compaction at the output limit and for task handoffs between Codex chats after compaction.",
     "- The cumulative installer includes the separate **Show thinking** window, stable menu layout and PNG, JPEG or WebP attachments on certified local Ollama vision models.",

@@ -872,6 +872,7 @@ test("0.55.0 release notes include staged tool recovery and the cumulative Ollam
   const result = await prepareDmgRelease({ ...value, tag });
   const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
   assert.match(body, /automatic approval review after an Ollama chat compacts.*verified summary as untrusted context/u);
+  assert.match(body, /502 REVIEW_CONTENT_TYPE.*Affected actions remain blocked/u);
   assert.match(body, /unadvertised tool after thinking or short answer text.*retries once on the same certified model/u);
   assert.match(body, /context compaction at the output limit.*task handoffs between Codex chats/u);
   assert.match(body, /Show thinking.*PNG, JPEG or WebP attachments on certified local Ollama vision models/u);

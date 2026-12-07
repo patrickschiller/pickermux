@@ -37,6 +37,12 @@ public 0.52.1 release.
 - Document how to resume on the same certified model at a lower Thinking
   level after an ordinary request reaches the configured total timeout.
 
+### Known issues
+
+- After a sealed Ollama checkpoint passes validation, a live Codex native
+  approval review can still fail with `502 REVIEW_CONTENT_TYPE` before issuing
+  a decision. Affected actions remain blocked.
+
 ## [0.54.4] - 2026-12-07
 
 This version was deployed for local validation. Its changes ship publicly in 0.55.0.
