@@ -15,7 +15,7 @@ concurrency:
 jobs:
   verify:
     name: Verify tagged macOS release source
-    runs-on: macos-latest
+    runs-on: ${{ vars.PICKERMUX_RELEASE_HOSTED_RUNNER_FALLBACK == 'intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 25
     steps:
       - name: Check out tagged source

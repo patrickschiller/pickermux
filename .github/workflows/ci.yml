@@ -15,7 +15,7 @@ concurrency:
 jobs:
   test:
     name: Node ${{ matrix.node }} on macOS
-    runs-on: macos-latest
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.PICKERMUX_RELEASE_HOSTED_RUNNER_FALLBACK == 'intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -41,7 +41,7 @@ jobs:
 
   release-assets:
     name: Installer and release artifacts
-    runs-on: macos-latest
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.PICKERMUX_RELEASE_HOSTED_RUNNER_FALLBACK == 'intel' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 15
 
     steps:
