@@ -210,6 +210,7 @@ Ollama discovery reads the model's reported reasoning settings from /api/show.
 Ollama Direct tools require Ollama 0.40.18 or newer, a reviewed local model identity, and explicit certification.
 PickerMux gives Codex one Ollama tool call at a time after validating the full response.
 Invalid Ollama tool calls include a fixed validation marker when available.
+Ollama thinking can stay live during retryable requests before visible output reaches Codex.
 Long Direct-certified Ollama chats support Codex context compaction on the same model.
 Ollama chats can continue when Codex passes them a task from another chat.
 Start a new chat with Ollama to continue work from another model's compacted chat.

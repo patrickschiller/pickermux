@@ -191,6 +191,14 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.54.3 Ollama streaming retry acceptance
+
+Verify on a Direct-certified Ollama route that the Thinking window can
+receive live progress while an optional-tool request waits for its first
+visible output. The loopback regression emits thinking-only and empty frames
+before an unadvertised call. It verifies one checked retry, one public
+response, and rejection of the invalid call.
+
 ## 0.54.2 Ollama delegated chat acceptance
 
 On the authorized local Ollama installation, resume a text conversation

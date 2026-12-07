@@ -13,6 +13,10 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.54.3": [
+    "- Keep the optional Ollama tool retry available after a stream starts with thinking-only or empty frames. The PickerMux Thinking window stays live during generation.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+  ],
   "0.54.2": [
     "- Continue an Ollama chat when Codex delivers a task from another chat, including after automatic context compaction.",
     "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
