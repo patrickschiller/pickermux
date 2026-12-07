@@ -160,7 +160,8 @@ PickerMux asks Ollama to finish the response after one tool call and wait
 for its result. If it sends several optional calls, Codex receives the first
 only after PickerMux validates the complete response. When tools are
 optional and Ollama picks a function outside the current tool list,
-PickerMux can retry generation once before sending a response to Codex.
+PickerMux can retry generation once before Codex receives visible output.
+Thinking-only frames still update the PickerMux Thinking window.
 If the retry fails, Codex receives a diagnostic code. Installations
 upgrading from before 0.52.2 need to run Ollama certification again.
 Supported Codex context compaction summarizes long chats with the same

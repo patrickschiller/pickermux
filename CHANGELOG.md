@@ -17,6 +17,13 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.54.3] - 2026-12-07
+
+### Fixed
+
+- Keep the optional Ollama tool retry available after thinking-only or empty
+  stream frames. The Thinking window continues to show live progress.
+
 ## [0.54.2] - 2026-12-06
 
 ### Fixed
@@ -1406,7 +1413,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.2...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.3...HEAD
+[0.54.3]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.3
 [0.54.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.2
 [0.54.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.1
 [0.54.0]: #0540---2026-12-06

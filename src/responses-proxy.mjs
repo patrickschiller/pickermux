@@ -1473,6 +1473,7 @@ function relayUpstream({
     const reportGenerationDuration = (duration) => tokenUsageObserver?.generationDuration(duration);
     const ollamaObserver = {
       ...ollamaResponse,
+      deferEarlyLifecycle: ollamaResponse?.serializeToolCalls === true && canRetry !== undefined,
       onGenerationDuration: reportGenerationDuration,
       onProjectedResponse: (status, usage) => tokenUsageObserver?.projectedResponse(status, usage),
       ...(onOllamaProgressStart ? { onProgressSample: (sample) => ollamaProgress?.sample(sample) } : {}),

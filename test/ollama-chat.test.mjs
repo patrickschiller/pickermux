@@ -846,6 +846,39 @@ test("Ollama reports live thinking and answer bytes outside the Responses lifecy
   assert.doesNotMatch(Buffer.concat(streamed).toString(), /privates Denken|weitere Gedanken|privater Abschluss/u);
 });
 
+test("A replayable Ollama stream starts its public lifecycle only for visible text or a checked terminal", () => {
+  const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
+  const thinking = {
+    model: wireModel, message: { role: "assistant", content: "", thinking: "private live reasoning" },
+  };
+  for (const [deferEarlyLifecycle, interim] of [[false, "\t"], [true, "\t"], [true, ""]]) {
+    const samples = [];
+    const stream = createOllamaChatSseTransformer({
+      ...modelResponse, ollamaWireModel: wireModel, toolCodec,
+      serializeToolCalls: true, deferEarlyLifecycle,
+      onProgressSample: (sample) => samples.push(sample),
+    });
+    const early = decodeEvents(stream.push(line(record("", thinking))));
+    assert.deepEqual(early.map(({ type }) => type),
+      deferEarlyLifecycle ? [] : ["response.created", "response.in_progress"]);
+    assert.equal(samples[0].phase, "thinking");
+    const visible = decodeEvents(stream.push(line(record(interim, { model: wireModel }))));
+    if (interim) {
+      assert.equal(visible.at(-1).type, "response.output_text.delta");
+      assert.equal(visible.at(-1).delta, interim);
+    } else {
+      assert.deepEqual(visible, []);
+      assert.equal(stream.hasTerminalEvent(), false);
+    }
+    assert.deepEqual(stream.push(line(completed("Result.", { model: wireModel }))), []);
+    const events = [...early, ...visible, ...decodeEvents(stream.finish())];
+    assert.deepEqual(events.slice(0, 2).map(({ type }) => type), ["response.created", "response.in_progress"]);
+    assert.equal(events.filter(({ type }) => type === "response.created").length, 1);
+    assert.equal(events.at(-1).response.output[0].content[0].text, interim + "Result.");
+    assert.doesNotMatch(JSON.stringify(events), /private live reasoning/u);
+  }
+});
+
 test("Ollama samples valid tool activity without tool data or unauthorized samples", () => {
   const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
   const samples = [];

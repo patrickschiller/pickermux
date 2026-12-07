@@ -107,7 +107,9 @@ for that request. It validates model tool calls before returning them to
 Codex for execution. Before sending a response for an ordinary request with
 optional tools, the adapter can discard the entire response containing an
 unadvertised call. It rechecks the certified server version and repeats
-inference once, adding only fixed guidance to the validated request. Codex
+inference once, adding only fixed guidance to the validated request. During
+the first retryable stream, thinking-only frames reach only the local
+activity display. Output already sent to Codex commits the response. Codex
 controls sandbox and approval. Unsupported responses use fixed redacted
 errors. Token telemetry carries counts and a generation duration.
 

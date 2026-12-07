@@ -831,6 +831,7 @@ export function transformOllamaChatJson(buffer, {
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
   toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
+  deferEarlyLifecycle = false,
   onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
@@ -875,6 +876,7 @@ export function createOllamaChatSseTransformer({
   }
   function appendText(output, delta) {
     if (delta.length === 0) return;
+    begin(output);
     beginMessage(output);
     text.push(delta);
     output.push(event("response.output_text.delta", { ...address, delta, logprobs: [] }));
@@ -896,7 +898,9 @@ export function createOllamaChatSseTransformer({
       terminal = value;
       return;
     }
-    begin(output);
+    // Thinking and withheld tool calls stay private. A replayable attempt
+    // does not need to publish its lifecycle before it has visible output.
+    if (!deferEarlyLifecycle) begin(output);
     if (serialToolIds && previousCalls > 0) textAfterCall.push(value.message.content);
     else appendText(output, value.message.content);
     publishProgressSample(value.message, callCount > 0, onProgressSample);

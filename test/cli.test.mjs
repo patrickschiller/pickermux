@@ -37,7 +37,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
     await readFile(path.join(projectDirectory, "package.json"), "utf8"),
   );
   assert.equal(packageMetadata.name, "pickermux");
-  assert.equal(packageMetadata.version, "0.54.2");
+  assert.equal(packageMetadata.version, "0.54.3");
   assert.equal(packageMetadata.license, "MIT");
 
   for (const entryPoint of ["pickermux.mjs", "lmstudio-picker.mjs"]) {
@@ -51,6 +51,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
       assert.match(stdout, /CODEX_BINARY overrides discovery for this command/u);
       assert.match(stdout, /Ollama discovery reads the model's reported reasoning settings from \/api\/show/u);
       assert.match(stdout, /Ollama chats can continue when Codex passes them a task from another chat/u);
+      assert.match(stdout, /Ollama thinking can stay live during retryable requests/u);
       assert.match(stdout, /Setup and install automatically certify eligible providers/u);
       assert.match(stdout, /Ollama certification runs only when explicitly requested/u);
       assert.match(stdout, /Certified external models receive sandbox-recovery guidance/u);
