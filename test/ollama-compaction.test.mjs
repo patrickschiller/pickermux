@@ -4,6 +4,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { createBridgeServer } from "../src/bridge-server.mjs";
 import { COMPACTION_ENVELOPE_PREFIX } from "../src/compaction-envelope.mjs";
@@ -699,19 +700,20 @@ test("Ollama V2 compaction recovery shares the first summary's total deadline", 
   assert.equal(proxy.calls.length, 2);
 });
 
-test("Ollama V2 compaction waits for summary headers until the total upstream deadline", async (t) => {
-  const headerTimeout = 2_000;
-  const totalTimeout = 10_000;
+test("Ollama V2 compaction waits for summary headers until the total upstream deadline", { timeout: 10_000 }, async (t) => {
+  const headerTimeout = 500;
+  const totalTimeout = 3_000;
   const proxy = await harness(t, {
     limits: { upstreamHeadersTimeoutMs: headerTimeout, upstreamTotalTimeoutMs: totalTimeout },
   });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
 
   const compaction = Promise.withResolvers();
   proxy.fixtures.push(compaction.resolve);
   const completed = proxy.send(compact());
   const upstreamSummary = await compaction.promise;
-  t.mock.timers.tick(headerTimeout + 1);
+  // Node 24.19 can stall the next loopback request when a global mock clock
+  // advances while the HTTP client is active.
+  await delay(headerTimeout + 50);
   sendJson(upstreamSummary, reply());
   checkpointOf(await completed);
 
@@ -719,13 +721,11 @@ test("Ollama V2 compaction waits for summary headers until the total upstream de
   proxy.fixtures.push(ordinary.resolve);
   const lateOrdinary = proxy.send({ model: MODEL, input: [USER] });
   await ordinary.promise;
-  t.mock.timers.tick(headerTimeout + 1);
   assertError(await lateOrdinary, 504, "UPSTREAM_HEADERS_TIMEOUT");
 
   const exhausted = Promise.withResolvers();
   proxy.fixtures.push(exhausted.resolve);
   const lateCompaction = proxy.send(compact());
   await exhausted.promise;
-  t.mock.timers.tick(totalTimeout + 1);
   assertError(await lateCompaction, 504, "UPSTREAM_TOTAL_TIMEOUT");
 });
