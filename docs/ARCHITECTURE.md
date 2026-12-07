@@ -105,9 +105,11 @@ Malformed or unadvertised calls anywhere in the response prevent tool
 output. Before sending a response to Codex for an ordinary request with
 optional tools, PickerMux can discard a response that selected an
 unadvertised function and retry generation once with fixed guidance.
-On the first retryable stream, PickerMux publishes the Responses lifecycle
-with the first visible text or the validated completion. Thinking-only and
-empty frames keep the retry available, and local activity remains live.
+On the first retryable stream, PickerMux stages up to 64 KiB of provisional
+UTF-8 answer text. It publishes the text after a validated completion and
+clean EOF. If the text exceeds the bound, PickerMux starts streaming the
+answer and gives up the retry for that response. Thinking, empty frames and
+withheld tool calls leave the retry available, and local activity remains live.
 The retry uses the same pinned model, reasoning level and tool inventory
 within the original total upstream deadline. PickerMux rechecks the
 certified server version and validates the new response from scratch.

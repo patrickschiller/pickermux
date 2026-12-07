@@ -846,24 +846,24 @@ test("Ollama reports live thinking and answer bytes outside the Responses lifecy
   assert.doesNotMatch(Buffer.concat(streamed).toString(), /privates Denken|weitere Gedanken|privater Abschluss/u);
 });
 
-test("A replayable Ollama stream starts its public lifecycle only for visible text or a checked terminal", () => {
+test("A replayable Ollama stream stages provisional text through its checked terminal", () => {
   const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
   const thinking = {
     model: wireModel, message: { role: "assistant", content: "", thinking: "private live reasoning" },
   };
-  for (const [deferEarlyLifecycle, interim] of [[false, "\t"], [true, "\t"], [true, ""]]) {
+  for (const [stageProvisionalText, interim] of [[false, "\t"], [true, "\t"], [true, ""]]) {
     const samples = [];
     const stream = createOllamaChatSseTransformer({
       ...modelResponse, ollamaWireModel: wireModel, toolCodec,
-      serializeToolCalls: true, deferEarlyLifecycle,
+      serializeToolCalls: true, stageProvisionalText,
       onProgressSample: (sample) => samples.push(sample),
     });
     const early = decodeEvents(stream.push(line(record("", thinking))));
     assert.deepEqual(early.map(({ type }) => type),
-      deferEarlyLifecycle ? [] : ["response.created", "response.in_progress"]);
+      stageProvisionalText ? [] : ["response.created", "response.in_progress"]);
     assert.equal(samples[0].phase, "thinking");
     const visible = decodeEvents(stream.push(line(record(interim, { model: wireModel }))));
-    if (interim) {
+    if (interim && !stageProvisionalText) {
       assert.equal(visible.at(-1).type, "response.output_text.delta");
       assert.equal(visible.at(-1).delta, interim);
     } else {
@@ -874,9 +874,38 @@ test("A replayable Ollama stream starts its public lifecycle only for visible te
     const events = [...early, ...visible, ...decodeEvents(stream.finish())];
     assert.deepEqual(events.slice(0, 2).map(({ type }) => type), ["response.created", "response.in_progress"]);
     assert.equal(events.filter(({ type }) => type === "response.created").length, 1);
+    if (stageProvisionalText) {
+      assert.deepEqual(events.filter(({ type }) => type === "response.output_text.delta").map(({ delta }) => delta),
+        [interim + "Result."]);
+    }
     assert.equal(events.at(-1).response.output[0].content[0].text, interim + "Result.");
     assert.doesNotMatch(JSON.stringify(events), /private live reasoning/u);
   }
+});
+
+test("Ollama releases the staged prefix and streams immediately after the UTF-8 byte limit", () => {
+  const { toolCodec } = normalizeTools({ input: "Use local number.", tools: [functionTool] });
+  const stream = createOllamaChatSseTransformer({
+    ...modelResponse, ollamaWireModel: wireModel, toolCodec,
+    serializeToolCalls: true, stageProvisionalText: true,
+  });
+  const pushText = (content) => stream.push(line(record(content, { model: wireModel })));
+  const half = "🌍".repeat(8_192);
+  assert.equal(Buffer.byteLength(half + half), 64 * 1024);
+  assert.deepEqual(pushText(half), []);
+  assert.deepEqual(pushText(half), []);
+
+  const crossing = decodeEvents(pushText("\t"));
+  assert.deepEqual(crossing.map(({ type }) => type), [
+    "response.created", "response.in_progress", "response.output_item.added",
+    "response.content_part.added", "response.output_text.delta", "response.output_text.delta",
+  ]);
+  assert.deepEqual(crossing.slice(-2).map(({ delta }) => delta), [half + half, "\t"]);
+  const afterward = decodeEvents(pushText("Next"));
+  assert.deepEqual(afterward.map(({ type, delta }) => [type, delta]), [["response.output_text.delta", "Next"]]);
+  assert.deepEqual(stream.push(line(completed("!", { model: wireModel }))), []);
+  const terminal = decodeEvents(stream.finish()).at(-1);
+  assert.equal(terminal.response.output[0].content[0].text, half + half + "\tNext!");
 });
 
 test("Ollama samples valid tool activity without tool data or unauthorized samples", () => {

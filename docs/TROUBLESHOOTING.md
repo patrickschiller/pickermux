@@ -265,10 +265,10 @@ only the first. Codex can supply its result and let the model request
 another in the next reply. When Ollama selects an unadvertised function on
 an ordinary Direct-certified request with optional tools, PickerMux can
 retry generation once if it has sent no response to Codex. The original
-request's total timeout still applies. From 0.54.3, a stream that has only
-produced thinking or empty frames remains eligible for the retry. If
-Ollama repeats the mistake or output has already reached Codex, PickerMux
-returns the error.
+request's total timeout still applies. From 0.54.4, PickerMux also holds the
+first 64 KiB of answer text while it validates a retryable stream. The Thinking
+window updates during that time. If the stream exceeds the buffer and has sent
+output to Codex, or Ollama repeats the mistake, PickerMux returns the error.
 
 | Code | Meaning |
 | --- | --- |
