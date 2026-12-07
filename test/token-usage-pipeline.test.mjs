@@ -210,6 +210,14 @@ function responseEvents(body) {
     .map((line) => JSON.parse(line.slice(6)));
 }
 
+async function waitForOllamaPhase(proxy, phase) {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const { progress } = JSON.parse((await proxy.live(true)).body);
+    if (progress.request?.phase === phase) return progress.request;
+  }
+  assert.fail(`Missing Ollama live phase ${phase}`);
+}
+
 function unadvertisedOllamaCall(index = 0) {
   return ollamaTerminal("", {
     model: OLLAMA_PINNED_MODEL,
@@ -612,7 +620,7 @@ test("Ollama retries an unadvertised optional call before output and publishes o
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
 });
 
-test("Ollama can retry after privately reporting thinking and holding the first tool call", { timeout: 5_000 }, async (t) => {
+test("Ollama can retry after private thinking, staged text, and a withheld tool call", { timeout: 5_000 }, async (t) => {
   const admissions = [];
   const proxy = await harness(t, {
     ollamaOverrides: {
@@ -626,7 +634,7 @@ test("Ollama can retry after privately reporting thinking and holding the first 
   const tools = [{ type: "function", name: "read_version", parameters: { type: "object" } }];
   const firstAttempt = Promise.withResolvers();
   const replacementText = "The version was verified.";
-  proxy.fixtures.push((response) => firstAttempt.resolve(response), {
+  proxy.fixtures.push((response, { body }) => firstAttempt.resolve({ response, offered: body.tools[0].function.name }), {
     headers: { "content-type": "application/x-ndjson" },
     body: ndjson(
       ollamaReply(replacementText, { model: OLLAMA_PINNED_MODEL }),
@@ -639,30 +647,26 @@ test("Ollama can retry after privately reporting thinking and holding the first 
     model: OLLAMA_SLUG, stream: true, tools, tool_choice: "auto",
     instructions: "Read the version using an offered function.", reasoning: { effort: "high" },
   }, { onData: () => { publicChunks += 1; } });
-  const upstream = await firstAttempt.promise;
+  const { response: upstream, offered } = await firstAttempt.promise;
   upstream.writeHead(200, { "content-type": "application/x-ndjson" });
   upstream.write(ndjson(ollamaReply("", { model: OLLAMA_PINNED_MODEL })));
   upstream.write(ndjson(ollamaReply("", {
     model: OLLAMA_PINNED_MODEL,
     message: { role: "assistant", content: "", thinking: "private-retry-thought-canary" },
   })));
-  const waitForPhase = async (phase) => {
-    for (let attempt = 0; attempt < 16; attempt += 1) {
-      const { progress } = JSON.parse((await proxy.live(true)).body);
-      if (progress.request?.phase === phase) return progress.request;
-    }
-    assert.fail(`Missing Ollama live phase ${phase}`);
-  };
-  assert.equal((await waitForPhase("thinking")).thinking, "private-retry-thought-canary");
+  assert.equal((await waitForOllamaPhase(proxy, "thinking")).thinking, "private-retry-thought-canary");
+  upstream.write(ndjson(ollamaReply("provisional-answer-canary", { model: OLLAMA_PINNED_MODEL })));
+  assert.equal((await waitForOllamaPhase(proxy, "responding")).thinking, "private-retry-thought-canary");
+  assert.equal(publicChunks, 0);
   upstream.write(ndjson(ollamaReply("", {
     model: OLLAMA_PINNED_MODEL,
     message: { role: "assistant", content: "", tool_calls: [{
-      id: "withheld-tool-id-canary", function: { index: 0, name: "read_version", arguments: {} },
+      id: "withheld-tool-id-canary", function: { index: 0, name: offered, arguments: {} },
     }] },
   })));
-  // The progress observation proves the bridge processed both frames while
+  // The progress observations prove the bridge processed each frame while
   // the upstream remained open and before seeing the rejected second call.
-  assert.equal((await waitForPhase("tool_call")).thinking, "private-retry-thought-canary");
+  assert.equal((await waitForOllamaPhase(proxy, "tool_call")).thinking, "private-retry-thought-canary");
   assert.equal(publicChunks, 0);
   upstream.end(ndjson(unadvertisedOllamaCall(1)));
 
@@ -693,33 +697,81 @@ test("Ollama can retry after privately reporting thinking and holding the first 
   assert.equal(JSON.parse((await proxy.live(true)).body).progress.activeRequests, 0);
 });
 
-test("Ollama reports a later unadvertised call without retry once visible text was streamed", { timeout: 5_000 }, async (t) => {
+test("Ollama publishes a complete staged answer once from a clean stream", { timeout: 5_000 }, async (t) => {
   const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
   const tools = [{ type: "function", name: "read_version", parameters: { type: "object" } }];
-  const firstAttempt = Promise.withResolvers();
-  const publicFrame = Promise.withResolvers();
-  const visibleText = "I will check the version.";
-  proxy.fixtures.push((response) => firstAttempt.resolve(response));
+  const started = Promise.withResolvers();
+  const preamble = "The version is ";
+  const ending = "ready.";
+  let publicChunks = 0;
+  proxy.fixtures.push((response) => started.resolve(response));
   const pending = proxy.send({ model: OLLAMA_SLUG, stream: true, tools }, {
-    onData: () => publicFrame.resolve(),
+    onData: () => { publicChunks += 1; },
   });
-  const upstream = await firstAttempt.promise;
+  const upstream = await started.promise;
   upstream.writeHead(200, { "content-type": "application/x-ndjson" });
-  upstream.write(ndjson(ollamaReply(visibleText, { model: OLLAMA_PINNED_MODEL })));
-  await publicFrame.promise;
-  upstream.end(ndjson(unadvertisedOllamaCall()));
+  upstream.write(ndjson(ollamaReply(preamble, { model: OLLAMA_PINNED_MODEL })));
+  await waitForOllamaPhase(proxy, "responding");
+  assert.equal(publicChunks, 0);
+  upstream.end(ndjson(ollamaTerminal(ending, { model: OLLAMA_PINNED_MODEL })));
 
   const result = await pending;
   assert.equal(result.status, 200);
   const events = responseEvents(result.body);
   assert.deepEqual(events.filter(({ type }) => type === "response.output_text.delta")
-    .map(({ delta }) => delta), [visibleText]);
+    .map(({ delta }) => delta).join(""), preamble + ending);
   assert.equal(events.filter(({ type }) => type === "response.created").length, 1);
-  assert.equal(events.at(-1).type, "response.failed");
-  assert.equal(events.at(-1).response.error.code, "OLLAMA_TOOL_CALL_NOT_ADVERTISED");
-  assert.doesNotMatch(result.body.toString(), /canary|function_call|response\.completed/u);
+  assert.equal(events.at(-1).type, "response.completed");
+  assert.equal(events.at(-1).response.output[0].content[0].text, preamble + ending);
+  assert.equal(events.at(-1).response.usage.total_tokens, OLLAMA_SAMPLE.totalTokens);
   assert.equal(proxy.upstreamRequests.length, 1);
   assert.equal(proxy.ollamaVersionChecks, 1);
+});
+
+test("Ollama reports a later unadvertised call without retry after text was sent", { timeout: 5_000 }, async (t) => {
+  const boundedPrefix = "é".repeat(32_768);
+  assert.equal(Buffer.byteLength(boundedPrefix), 64 * 1024);
+  for (const [label, toolChoice, prefix, overflow] of [
+    ["optional call after crossing the UTF-8 staging limit", "auto", boundedPrefix, "."],
+    ["required call with a short preamble", "required", "I will check the version."],
+  ]) {
+    await t.test(label, async (t) => {
+      const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
+      const tools = [{ type: "function", name: "read_version", parameters: { type: "object" } }];
+      const firstAttempt = Promise.withResolvers();
+      const publicFrame = Promise.withResolvers();
+      let publicChunks = 0;
+      proxy.fixtures.push((response) => firstAttempt.resolve(response));
+      const pending = proxy.send({ model: OLLAMA_SLUG, stream: true, tools, tool_choice: toolChoice }, {
+        onData: () => {
+          publicChunks += 1;
+          publicFrame.resolve();
+        },
+      });
+      const upstream = await firstAttempt.promise;
+      upstream.writeHead(200, { "content-type": "application/x-ndjson" });
+      upstream.write(ndjson(ollamaReply(prefix, { model: OLLAMA_PINNED_MODEL })));
+      if (overflow !== undefined) {
+        await waitForOllamaPhase(proxy, "responding");
+        assert.equal(publicChunks, 0);
+        upstream.write(ndjson(ollamaReply(overflow, { model: OLLAMA_PINNED_MODEL })));
+      }
+      await publicFrame.promise;
+      upstream.end(ndjson(unadvertisedOllamaCall()));
+
+      const result = await pending;
+      assert.equal(result.status, 200);
+      const events = responseEvents(result.body);
+      assert.equal(events.filter(({ type }) => type === "response.output_text.delta")
+        .map(({ delta }) => delta).join(""), prefix + (overflow ?? ""));
+      assert.equal(events.filter(({ type }) => type === "response.created").length, 1);
+      assert.equal(events.at(-1).type, "response.failed");
+      assert.equal(events.at(-1).response.error.code, "OLLAMA_TOOL_CALL_NOT_ADVERTISED");
+      assert.doesNotMatch(result.body.toString(), /canary|function_call|response\.completed/u);
+      assert.equal(proxy.upstreamRequests.length, 1);
+      assert.equal(proxy.ollamaVersionChecks, 1);
+    });
+  }
 });
 
 test("Ollama still rejects strict and repeated unadvertised calls", async (t) => {
@@ -915,7 +967,7 @@ test("Ollama returns only a fixed argument diagnostic when a stream fails before
   }
 });
 
-test("a late Ollama stream failure leaves prior tool results and usage intact", async (t) => {
+test("a late Ollama stream failure leaves prior tool results and usage intact", { timeout: 5_000 }, async (t) => {
   const proxy = await harness(t, { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" });
   const headers = { "content-type": "application/x-ndjson" };
   const identity = { model: OLLAMA_PINNED_MODEL };
@@ -927,7 +979,8 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
     id: `private-native-canary-${index}`, function: { index, name, arguments: {} },
   });
   const messageWith = (...calls) => ({ role: "assistant", content: "", tool_calls: calls });
-  const run = (tool_choice = "auto") => proxy.send({ model: OLLAMA_SLUG, input, tools, tool_choice, stream: true });
+  const run = (tool_choice = "auto", options) =>
+    proxy.send({ model: OLLAMA_SLUG, input, tools, tool_choice, stream: true }, options);
 
   for (let step = 1; step <= 3; step += 1) {
     proxy.fixtures.push({ headers, body: ndjson(
@@ -956,12 +1009,16 @@ test("a late Ollama stream failure leaves prior tool results and usage intact", 
   ];
   for (const [code, tail, diagnostic, choice] of cases) {
     const before = proxy.upstreamRequests.length;
-    proxy.fixtures.push((response) => {
-      response.writeHead(200, headers);
-      response.write(ndjson(ollamaReply("Still checking. ", identity)));
-      setTimeout(() => response.end(ndjson(...tail)), 20);
-    });
-    const response = await run(choice);
+    const started = Promise.withResolvers();
+    const publicFrame = Promise.withResolvers();
+    proxy.fixtures.push((response) => started.resolve(response));
+    const pending = run(choice, { onData: () => publicFrame.resolve() });
+    const upstream = await started.promise;
+    upstream.writeHead(200, headers);
+    upstream.write(ndjson(ollamaReply("x".repeat(64 * 1024 + 1), identity)));
+    await publicFrame.promise;
+    upstream.end(ndjson(...tail));
+    const response = await pending;
     assert.equal(response.status, 200);
     const events = transcript(response);
     assert.ok(events.some((event) => event.type === "response.output_text.delta"));

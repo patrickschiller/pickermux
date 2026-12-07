@@ -161,7 +161,8 @@ for its result. If it sends several optional calls, Codex receives the first
 only after PickerMux validates the complete response. When tools are
 optional and Ollama picks a function outside the current tool list,
 PickerMux can retry generation once before Codex receives visible output.
-Thinking-only frames still update the PickerMux Thinking window.
+For eligible streams, it holds up to 64 KiB of answer text while it
+validates the reply. The PickerMux Thinking window stays live.
 If the retry fails, Codex receives a diagnostic code. Installations
 upgrading from before 0.52.2 need to run Ollama certification again.
 Supported Codex context compaction summarizes long chats with the same

@@ -191,6 +191,14 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.54.4 Ollama provisional text retry acceptance
+
+Exercise a stream that produces thinking and short answer text before the
+model selects an unadvertised tool. Verify that local progress stays live and
+the first attempt stays private while the same certified model retries. Check
+that a long streamed answer falls back to live output at the buffer limit
+and a late rejected call still returns a fixed error.
+
 ## 0.54.3 Ollama streaming retry acceptance
 
 Verify on a Direct-certified Ollama route that the Thinking window can

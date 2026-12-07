@@ -108,8 +108,10 @@ Codex for execution. Before sending a response for an ordinary request with
 optional tools, the adapter can discard the entire response containing an
 unadvertised call. It rechecks the certified server version and repeats
 inference once, adding only fixed guidance to the validated request. During
-the first retryable stream, thinking-only frames reach only the local
-activity display. Output already sent to Codex commits the response. Codex
+the first retryable stream, PickerMux holds up to 64 KiB of provisional text
+and keeps local activity live. A rejected reply discarded before publication
+contributes neither text nor tool calls to Codex. Once the buffer fills and
+PickerMux starts sending output, that response is committed. Codex
 controls sandbox and approval. Unsupported responses use fixed redacted
 errors. Token telemetry carries counts and a generation duration.
 

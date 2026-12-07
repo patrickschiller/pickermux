@@ -15,6 +15,7 @@ import { rewriteResponseFunctionCalls } from "./tool-normalization.mjs";
 
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_NDJSON_LINE_BYTES = 1024 * 1024;
+const MAX_PROVISIONAL_TEXT_BYTES = 64 * 1024;
 const MAX_ARGUMENT_BYTES = 64 * 1024;
 const MAX_ARGUMENT_DEPTH = 128;
 const MAX_ARGUMENT_NODES = 10_000;
@@ -831,7 +832,7 @@ export function transformOllamaChatJson(buffer, {
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
   toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
-  deferEarlyLifecycle = false,
+  stageProvisionalText = false,
   onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
@@ -839,6 +840,8 @@ export function createOllamaChatSseTransformer({
   const text = [];
   const serialToolIds = serializeToolCalls === true && requireToolCall === false ? new Set() : undefined;
   const textAfterCall = [];
+  let staging = stageProvisionalText;
+  let stagedTextBytes = 0;
   let buffered = "";
   let bufferedBytes = 0;
   let receivedBytes = 0;
@@ -874,12 +877,33 @@ export function createOllamaChatSseTransformer({
       event("response.content_part.added", { ...address, part: textPart("") }),
     );
   }
-  function appendText(output, delta) {
-    if (delta.length === 0) return;
+  function emitTextDelta(output, delta) {
     begin(output);
     beginMessage(output);
-    text.push(delta);
     output.push(event("response.output_text.delta", { ...address, delta, logprobs: [] }));
+  }
+  function flushProvisionalText(output) {
+    if (!staging) return;
+    staging = false;
+    if (text.length === 0) return;
+    const prefix = text.join("");
+    text.length = 0;
+    text.push(prefix);
+    emitTextDelta(output, prefix);
+  }
+  function appendText(output, delta) {
+    if (delta.length === 0) return;
+    if (staging) {
+      const bytes = Buffer.byteLength(delta);
+      if (stagedTextBytes + bytes <= MAX_PROVISIONAL_TEXT_BYTES) {
+        stagedTextBytes += bytes;
+        text.push(delta);
+        return;
+      }
+      flushProvisionalText(output);
+    }
+    text.push(delta);
+    emitTextDelta(output, delta);
   }
   function processLine(line, output) {
     responseAssert(Buffer.byteLength(line) <= MAX_NDJSON_LINE_BYTES);
@@ -898,9 +922,9 @@ export function createOllamaChatSseTransformer({
       terminal = value;
       return;
     }
-    // Thinking and withheld tool calls stay private. A replayable attempt
-    // does not need to publish its lifecycle before it has visible output.
-    if (!deferEarlyLifecycle) begin(output);
+    // Let a replayable attempt discard provisional text if a later tool call
+    // is invalid. The lease-scoped progress sample remains live.
+    if (!staging) begin(output);
     if (serialToolIds && previousCalls > 0) textAfterCall.push(value.message.content);
     else appendText(output, value.message.content);
     publishProgressSample(value.message, callCount > 0, onProgressSample);
@@ -951,6 +975,7 @@ export function createOllamaChatSseTransformer({
       for (const delta of textAfterCall) appendText(output, delta);
       appendText(output, terminal.message.content);
     }
+    flushProvisionalText(output);
     const fullText = text.join("");
     const status = terminalStatus(terminal);
     const usage = terminalUsage(terminal, thinkingReported);
