@@ -162,6 +162,13 @@ the release. Record hosted source checks as passed, automated signing and
 publication as skipped, and the actual local production checks separately.
 A skipped GitHub signing job is not evidence that notarization passed.
 
+If GitHub reports macOS ARM runner capacity errors, temporarily set the
+repository Actions variable `PICKERMUX_RELEASE_HOSTED_RUNNER_FALLBACK` to
+`intel` before starting CI on `main` and pushing the release tag. The same
+jobs then run on GitHub-hosted Intel Macs. Run the preflight tests on Apple
+silicon and verify both slices of the signed app. Remove the variable after
+publication to restore the usual hosted ARM runners.
+
 ## Public verification
 
 Download the sole DMG from the public, version-pinned URL into a fresh directory.
