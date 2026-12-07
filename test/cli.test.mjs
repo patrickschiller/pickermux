@@ -37,7 +37,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
     await readFile(path.join(projectDirectory, "package.json"), "utf8"),
   );
   assert.equal(packageMetadata.name, "pickermux");
-  assert.equal(packageMetadata.version, "0.54.4");
+  assert.equal(packageMetadata.version, "0.55.0");
   assert.equal(packageMetadata.license, "MIT");
 
   for (const entryPoint of ["pickermux.mjs", "lmstudio-picker.mjs"]) {
@@ -55,7 +55,7 @@ test("release metadata and both CLI entry points identify PickerMux", async () =
       assert.match(stdout, /Setup and install automatically certify eligible providers/u);
       assert.match(stdout, /Ollama certification runs only when explicitly requested/u);
       assert.match(stdout, /Certified external models receive sandbox-recovery guidance/u);
-      assert.match(stdout, /Native Guardian reviews can consume authenticated compacted LM Studio context/u);
+      assert.match(stdout, /Native Guardian reviews can consume authenticated compacted LM Studio and Ollama context/u);
       assert.match(stdout, /Automatic review sends that context to OpenAI/u);
       assert.match(stdout, /certify .*\[--direct-only\]/u);
       assert.match(stdout, /certify --direct-only runs every base probe and skips optional Efficient Fidelity/u);

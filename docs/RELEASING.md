@@ -191,6 +191,20 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.55.0 Ollama recovery acceptance
+
+Repeat the applicable 0.54.4 staged-text retry and 0.54.2 delegated chat
+checks below on the authorized local installation. Use synthetic text and
+the same Direct-certified model for each request and its retry or replay.
+The regression tests cover retrying after thinking or short text, preserving
+the existing total timeout, and rejecting unadvertised calls after public output.
+
+Exercise a sealed Ollama checkpoint in a native Guardian review on the
+authorized installation. Verify source authentication, the current exact
+Direct receipt and the native review's own decision. Offline fixtures verify
+allow and deny responses and reject wrong or revoked source bindings before
+forwarding.
+
 ## 0.54.4 Ollama provisional text retry acceptance
 
 Exercise a stream that produces thinking and short answer text before the

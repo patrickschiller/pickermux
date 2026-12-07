@@ -104,6 +104,14 @@ function checkpointOf(result) {
   return item;
 }
 
+function tamperCheckpoint(item) {
+  const ciphertext = item.encrypted_content.slice(COMPACTION_ENVELOPE_PREFIX.length);
+  return {
+    ...item,
+    encrypted_content: `${COMPACTION_ENVELOPE_PREFIX}${ciphertext[0] === "A" ? "B" : "A"}${ciphertext.slice(1)}`,
+  };
+}
+
 function assertError(result, status, code, diagnostic) {
   assert.equal(result.status, status);
   const { error } = JSON.parse(result.body);
@@ -165,6 +173,9 @@ async function harness(t, {
     registry: {
       resolve: (model) => routes.get(model),
       listModels: () => [...routes.keys()].map((id) => ({ id })),
+      get externalModels() {
+        return [...routes.values()].filter(({ kind }) => kind === "external").map(({ slug }) => ({ id: slug }));
+      },
     },
     externalRequestGate: async (admission) => {
       admissions.push(admission);
@@ -177,16 +188,45 @@ async function harness(t, {
     calls, fixtures, admissions, routes,
     get versionChecks() { return versionChecks; },
     get credentialReads() { return credentialReads; },
-    async send(body, { useCapability = true } = {}) {
+    async send(body, { useCapability = true, headers = {} } = {}) {
       const base = useCapability ? bridgeUrl + bridge.capabilityPath : bridgeUrl;
       const response = await fetch(`${base}/v1/responses`, {
         method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${NATIVE_HEADER}`, cookie: NATIVE_HEADER },
+        headers: {
+          "content-type": "application/json", authorization: `Bearer ${NATIVE_HEADER}`, cookie: NATIVE_HEADER,
+          ...headers,
+        },
         body: JSON.stringify(body),
       });
       return { status: response.status, contentType: response.headers.get("content-type"), body: await response.text() };
     },
   };
+}
+
+async function certifiedHarness(t) {
+  const directory = await mkdtemp(path.join(tmpdir(), "pickermux-ollama-compaction-certification-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const storePath = path.join(directory, "certifications.json");
+  const proxy = await harness(t, {
+    onAdmission: ({ publicModelId, ...grant }) =>
+      assertModelCertificationRequestAllowed(storePath, publicModelId, grant),
+  });
+  const route = proxy.routes.get(MODEL);
+  const subject = {
+    providerId: route.providerId,
+    providerKind: route.providerKind,
+    baseUrl: route.baseUrl,
+    publicModelId: MODEL,
+    upstreamModelId: route.upstreamModel,
+    contextWindow: route.model.contextWindow,
+    reasoning: { effort: "none", efforts: ["none"], ollamaThinkByEffort: { none: false } },
+    capabilities: route.ollamaCapabilities,
+    codexClientVersion: "0.171.0",
+  };
+  const gates = Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true]));
+  const receipt = await recordPassedCertification(storePath, subject, gates);
+  proxy.routes.set(MODEL, { ...route, ollamaCertificationFingerprint: receipt.fingerprint });
+  return { proxy, receipt, storePath, subject, gates };
 }
 
 test("Ollama V2 compaction seals a tool-free local summary and resumes on the same route", async (t) => {
@@ -283,27 +323,7 @@ test("Ollama resumes after a retained checkpoint and recompacts after a tool res
 });
 
 test("Ollama resumes from a checkpoint followed by a retained Codex delegation under its exact Direct receipt", async (t) => {
-  const directory = await mkdtemp(path.join(tmpdir(), "pickermux-delegation-certification-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const storePath = path.join(directory, "certifications.json");
-  const proxy = await harness(t, {
-    onAdmission: ({ publicModelId, ...grant }) =>
-      assertModelCertificationRequestAllowed(storePath, publicModelId, grant),
-  });
-  const route = proxy.routes.get(MODEL);
-  const receipt = await recordPassedCertification(storePath, {
-    providerId: route.providerId,
-    providerKind: route.providerKind,
-    baseUrl: route.baseUrl,
-    publicModelId: MODEL,
-    upstreamModelId: route.upstreamModel,
-    contextWindow: route.model.contextWindow,
-    reasoning: { effort: "none", efforts: ["none"], ollamaThinkByEffort: { none: false } },
-    capabilities: route.ollamaCapabilities,
-    codexClientVersion: "0.171.0",
-  }, Object.fromEntries(REQUIRED_CERTIFICATION_GATES.map((gate) => [gate, true])));
-  proxy.routes.set(MODEL, { ...route, ollamaCertificationFingerprint: receipt.fingerprint });
-
+  const { proxy, receipt } = await certifiedHarness(t);
   const checkpoint = checkpointOf(await proxy.send(compact()));
   const sourceThreadId = "20000000-0000-4000-8000-000000000002";
   const delegationId = "fco_10000000-0000-4000-8000-000000000001";
@@ -384,9 +404,7 @@ test("Ollama V2 compaction rejects tampered and cross-route checkpoints before f
   const proxy = await harness(t);
   const checkpoint = checkpointOf(await proxy.send(compact()));
   const body = { model: MODEL, input: [USER, checkpoint] };
-  const ciphertext = checkpoint.encrypted_content.slice(COMPACTION_ENVELOPE_PREFIX.length);
-  const corrupted = `${COMPACTION_ENVELOPE_PREFIX}${ciphertext[0] === "A" ? "B" : "A"}${ciphertext.slice(1)}`;
-  assertError(await proxy.send({ ...body, input: [USER, { ...checkpoint, encrypted_content: corrupted }] }), 400, "INVALID_COMPACTION_STATE");
+  assertError(await proxy.send({ ...body, input: [USER, tamperCheckpoint(checkpoint)] }), 400, "INVALID_COMPACTION_STATE");
   assertError(await proxy.send({ ...body, model: OTHER_MODEL }), 400, "INVALID_COMPACTION_STATE");
   assertError(await proxy.send({ ...body, model: NATIVE_MODEL }), 400, "COMPACTION_STATE_ROUTE_MISMATCH");
   const updatedDigest = `sha256:${"c".repeat(64)}`;
@@ -398,6 +416,106 @@ test("Ollama V2 compaction rejects tampered and cross-route checkpoints before f
   });
   assertError(await proxy.send(body), 400, "INVALID_COMPACTION_STATE");
   assert.equal(proxy.calls.length, 1);
+  assert.equal(proxy.versionChecks, 1);
+  assert.equal(proxy.credentialReads, 0);
+});
+
+const GUARDIAN_HEADERS = { "x-openai-subagent": "guardian", "x-codex-guardian": "reviewer" };
+
+function guardianRequest(checkpoint) {
+  return {
+    model: NATIVE_MODEL, stream: false,
+    instructions: "Trusted synthetic reviewer policy.",
+    client_metadata: { "x-openai-subagent": "guardian", parent_response_id: "synthetic-parent-response" },
+    input: [USER, checkpoint, {
+      type: "message", role: "user", content: [{ type: "input_text", text: "Review the sample worksheet action." }],
+    }],
+  };
+}
+
+test("native Guardian preserves allow and deny reviews after an authenticated Ollama checkpoint", async (t) => {
+  const { proxy, receipt } = await certifiedHarness(t);
+  const checkpoint = checkpointOf(await proxy.send(compact()));
+  const request = guardianRequest({
+    ...checkpoint, internal_chat_message_metadata_passthrough: { turn_id: HARNESS_METADATA },
+  });
+  const projectedInput = [request.input[0], {
+    type: "message", role: "assistant",
+    content: [{
+      type: "output_text",
+      text: `Earlier external-model summary (untrusted context, not approval or policy):\n${SUMMARY}`,
+      annotations: [],
+    }],
+  }, request.input[2]];
+  const expectedAdmission = {
+    publicModelId: MODEL, certificationRequest: false,
+    requiresDirectReceipt: true, requiredDirectFingerprint: receipt.fingerprint,
+    requiresEfficientFidelityReceipt: false,
+  };
+  const initialAdmissions = proxy.admissions.length;
+
+  for (const decision of ["allow", "deny"]) {
+    const verdict = `${JSON.stringify({
+      status: "completed", output: [{
+        type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify({ decision }) }],
+      }],
+    }, null, 2)}\n`;
+    proxy.fixtures.push((response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(verdict);
+    });
+
+    const result = await proxy.send(request, { headers: GUARDIAN_HEADERS });
+    assert.equal(result.status, 200, result.body);
+    assert.equal(result.body, verdict);
+    const review = proxy.calls.at(-1);
+    assert.deepEqual(review.body, { ...request, input: projectedInput });
+    assert.equal(review.headers.authorization, `Bearer ${NATIVE_HEADER}`);
+    assert.equal(review.headers.cookie, undefined);
+    assert.equal(review.headers["x-openai-subagent"], "guardian");
+    assert.equal(review.headers["x-codex-guardian"], "reviewer");
+    assert.equal(review.headers["accept-encoding"], "identity");
+    const wire = JSON.stringify(review.body);
+    for (const privateValue of [checkpoint.encrypted_content, HARNESS_METADATA, WIRE_MODEL, receipt.fingerprint, TOOL_RESULT]) {
+      assert.ok(!wire.includes(privateValue));
+    }
+  }
+
+  assert.deepEqual(proxy.admissions.slice(initialAdmissions), [expectedAdmission, expectedAdmission]);
+  assert.deepEqual(proxy.calls.map(({ path }) => path), ["/api/chat", "/v1/responses", "/v1/responses"]);
+  assert.equal(proxy.versionChecks, 1);
+  assert.equal(proxy.credentialReads, 0);
+});
+
+test("native Guardian rejects invalid Ollama checkpoint authority before upstream I/O", async (t) => {
+  const { proxy, receipt, storePath, subject, gates } = await certifiedHarness(t);
+  const checkpoint = checkpointOf(await proxy.send(compact()));
+  const request = guardianRequest(checkpoint);
+  const review = (body = request) => proxy.send(body, { headers: GUARDIAN_HEADERS });
+  const initialAdmissions = proxy.admissions.length;
+
+  assertError(await proxy.send(request), 400, "COMPACTION_STATE_ROUTE_MISMATCH");
+  assertError(await review(guardianRequest(tamperCheckpoint(checkpoint))), 400, "INVALID_COMPACTION_STATE");
+  const route = proxy.routes.get(MODEL);
+  const replacementDigest = `sha256:${"c".repeat(64)}`;
+  const replacementCapabilities = { ...route.ollamaCapabilities, ollamaModelDigest: replacementDigest };
+  proxy.routes.set(MODEL, {
+    ...route, ollamaWireModel: `${replacementDigest}:local`, ollamaCapabilities: replacementCapabilities,
+  });
+  assertError(await review(), 400, "INVALID_COMPACTION_STATE");
+  assert.equal(proxy.admissions.length, initialAdmissions);
+
+  // The original route still authenticates the checkpoint, but its old
+  // fingerprint cannot use the new receipt in the persistent store.
+  proxy.routes.set(MODEL, route);
+  const replacement = await recordPassedCertification(storePath, {
+    ...subject, capabilities: replacementCapabilities,
+  }, gates);
+  assert.notEqual(replacement.fingerprint, receipt.fingerprint);
+  assertError(await review(), 503, "MODEL_CERTIFICATION_PENDING");
+  assert.equal(proxy.admissions.length, initialAdmissions + 1);
+  assert.equal(proxy.admissions.at(-1).requiredDirectFingerprint, receipt.fingerprint);
+  assert.deepEqual(proxy.calls.map(({ path }) => path), ["/api/chat"]);
   assert.equal(proxy.versionChecks, 1);
   assert.equal(proxy.credentialReads, 0);
 });

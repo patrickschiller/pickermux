@@ -17,7 +17,35 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.55.0] - 2026-12-07
+
+### Fixed
+
+- Let Codex's native automatic reviewer read an authenticated Ollama
+  checkpoint from its original, currently certified route. The reviewer
+  receives the summary as untrusted context and decides whether to approve
+  the requested action.
+- Retry an optional Ollama tool request once on the same certified model when
+  the first attempt selects an unadvertised tool after thinking or short
+  answer text. PickerMux holds up to 64 KiB of provisional text before
+  publishing and keeps the local Thinking window live.
+- Include the earlier Ollama context compaction recovery and Codex
+  chat-to-chat task handoff fixes in the same installer.
+
+### Documentation
+
+- Document how to resume on the same certified model at a lower Thinking
+  level after an ordinary request reaches the configured total timeout.
+
+### Known issues
+
+- After a sealed Ollama checkpoint passes validation, a live Codex native
+  approval review can still fail with `502 REVIEW_CONTENT_TYPE` before issuing
+  a decision. Affected actions remain blocked.
+
 ## [0.54.4] - 2026-12-07
+
+This version was deployed for local validation. Its changes ship publicly in 0.55.0.
 
 ### Fixed
 
@@ -27,7 +55,7 @@ public 0.52.1 release.
 
 ## [0.54.3] - 2026-12-07
 
-This version was deployed for local validation.
+This version was deployed for local validation. Its changes ship publicly in 0.55.0.
 
 ### Fixed
 
@@ -1423,8 +1451,9 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.54.4...HEAD
-[0.54.4]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.4
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.55.0...HEAD
+[0.55.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.55.0
+[0.54.4]: https://github.com/patrickschiller/pickermux/pull/59
 [0.54.3]: https://github.com/patrickschiller/pickermux/pull/58
 [0.54.2]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.2
 [0.54.1]: https://github.com/patrickschiller/pickermux/releases/tag/v0.54.1

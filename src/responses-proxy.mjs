@@ -2045,6 +2045,9 @@ export function createResponsesProxy({
                   publicModelId: source.slug,
                   certificationRequest: false,
                   requiresDirectReceipt: true,
+                  ...(source.providerKind === "ollama-chat"
+                    ? { requiredDirectFingerprint: source.ollamaCertificationFingerprint }
+                    : {}),
                   requiresEfficientFidelityReceipt: source.clientToolSearchEnabled === true,
                 });
               } catch {

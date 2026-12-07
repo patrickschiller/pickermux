@@ -294,7 +294,7 @@ offered reasoning level. Image inputs use the exact certified local model.
 Ollama context compaction can retry a validated output-limit failure once
 with a larger summary budget on the same certified route.
 Certified external models receive sandbox-recovery guidance; Codex still controls approvals.
-Native Guardian reviews can consume authenticated compacted LM Studio context.
+Native Guardian reviews can consume authenticated compacted LM Studio and Ollama context.
 Completed review streams retain known native metadata and timing events.
 Projected review response checks and stream failures include fixed REVIEW_* diagnostics.
 Automatic review sends that context to OpenAI even when the task model is local.

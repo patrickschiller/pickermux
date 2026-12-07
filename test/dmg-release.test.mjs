@@ -866,6 +866,20 @@ test("0.54.1 release notes include compaction recovery and the first public 0.54
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.55.0 release notes include staged tool recovery and the cumulative Ollama fixes", async (t) => {
+  const value = await fixture(t, "0.55.0");
+  const tag = "v0.55.0";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /automatic approval review after an Ollama chat compacts.*verified summary as untrusted context/u);
+  assert.match(body, /502 REVIEW_CONTENT_TYPE.*Affected actions remain blocked/u);
+  assert.match(body, /unadvertised tool after thinking or short answer text.*retries once on the same certified model/u);
+  assert.match(body, /context compaction at the output limit.*task handoffs between Codex chats/u);
+  assert.match(body, /Show thinking.*PNG, JPEG or WebP attachments on certified local Ollama vision models/u);
+  assert.match(body, /Update PickerMux\.app and its installed backend/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });
