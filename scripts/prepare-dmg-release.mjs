@@ -13,6 +13,12 @@ const HASH = /^[a-f0-9]{64}$/u;
 const ASSETS = [PICKERMUX_DMG_ASSET, "release-notes.md", "SHA256SUMS"];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const RELEASE_HIGHLIGHTS = Object.freeze({
+  "0.56.0": [
+    "- Short text questions can skip large optional Ollama tool lists. When the model asks for tools, PickerMux checks its certification again and resends the complete list within the same timeout.",
+    "- Known Ollama parser failures now show `OLLAMA_PARSER_UNKNOWN_TOOL` or `OLLAMA_PARSER_INCOMPLETE_CALL`. An unknown tool can trigger one retry before visible output on optional tool requests.",
+    "- Update PickerMux.app and its installed backend. Existing Direct certifications remain valid when the model, provider, and Codex version still match.",
+    "- The native automatic reviewer can still fail with `502 REVIEW_CONTENT_TYPE` after compaction. Affected actions remain blocked.",
+  ],
   "0.55.0": [
     "- Fix checkpoint validation for Codex automatic approval review after an Ollama chat compacts. The native reviewer receives the verified summary as untrusted context.",
     "- The native reviewer can still fail with `502 REVIEW_CONTENT_TYPE` before issuing a decision. Affected actions remain blocked.",

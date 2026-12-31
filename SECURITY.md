@@ -103,7 +103,16 @@ context, reasoning profile, and Codex version. Tool requests use the full
 local digest. A digest or version mismatch closes the tool route.
 
 The adapter sends only function declarations and matching history authorized
-for that request. It validates model tool calls before returning them to
+for that request. A short text turn with a large optional inventory can
+start without any functions after full request validation. This pass rejects
+tool calls. Only a complete fixed text signal before public output can
+request the original, fully validated inventory after fresh receipt and
+runtime checks. The signal cannot select tools or supply arguments.
+The adapter recognizes two narrow Ollama parser error shapes on tool
+requests. It exposes fixed messages and codes only. An unknown name
+reported by the parser can use the same one-retry limit as an unadvertised
+call. No provider error text enters the replacement request or diagnostics.
+It validates model tool calls before returning them to
 Codex for execution. Before sending a response for an ordinary request with
 optional tools, the adapter can discard the entire response containing an
 unadvertised call. It rechecks the certified server version and repeats

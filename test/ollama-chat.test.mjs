@@ -460,6 +460,50 @@ test("Ollama accepts a large reviewed function inventory within its byte limit",
   }
 });
 
+test("Only short text with a fully validated large optional Ollama inventory gets a text attempt", () => {
+  const prepare = (overrides = {}, options = {}) => prepareOllamaChatRequest({
+    input: "Hello", tools: [functionTool], ...overrides,
+  }, toolsRoute, { allowTools: true, ...options });
+  const overhead = Buffer.byteLength(JSON.stringify(JSON.parse(prepare().encoded).tools));
+  const sized = (bytes) => [{ ...functionTool, description: functionTool.description + "x".repeat(bytes - overhead) }];
+  const tools = sized(128 * 1024);
+  assert.equal(prepare({ tools: sized(128 * 1024 - 1) }).prepareTextAttempt(), undefined);
+  const candidate = prepare({ tools, input: "ä".repeat(1024), max_output_tokens: 64 });
+  const first = JSON.parse(candidate.prepareTextAttempt());
+  assert.equal(first.tools, undefined);
+  assert.equal(first.model, wireModel);
+  assert.equal(first.messages.at(-1).content, "ä".repeat(1024));
+  assert.equal(first.options.num_predict, 64);
+  assert.equal(JSON.parse(candidate.encoded).tools[0].function.description, tools[0].description);
+  for (const fields of [
+    { input: "ä".repeat(1025) }, { max_output_tokens: 63 }, { tool_choice: "required" },
+    { tool_choice: "none" }, { tool_choice: { type: "function", name: functionTool.name } },
+    { input: [{ role: "user", content: "Hi" }, { role: "assistant", content: "prefill" }] },
+    { input: [
+      { role: "user", content: "Read" },
+      { type: "function_call", call_id: "one", name: functionTool.name, arguments: "{}" },
+      { type: "function_call_output", call_id: "one", output: "done" },
+      { role: "user", content: "Again" },
+    ] },
+  ]) assert.equal(prepare({ tools, ...fields }).prepareTextAttempt?.(), undefined);
+  assert.equal(prepare({ tools, input: [{ role: "user", content: [screenshot] }] },
+    imageOptions).prepareTextAttempt(), undefined);
+  assert.throws(() => prepare({ tools }, { maxBytes: 120_000 }), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
+  assert.throws(() => prepare({ tools: [...tools, functionTool] }), { code: "OLLAMA_REQUEST_UNSUPPORTED" });
+});
+
+test("Ollama streams ordinary text as soon as the private tool signal no longer matches", () => {
+  const transform = createOllamaChatSseTransformer({
+    ...modelResponse, stageProvisionalText: true, textAttempt: true,
+  });
+  assert.deepEqual(transform.push(line(record("PICKER"))), []);
+  const visible = Buffer.concat(transform.push(line(record(" is a word")))).toString();
+  assert.match(visible, /response\.output_text\.delta/u);
+  assert.match(visible, /PICKER is a word/u);
+  transform.push(line(completed("")));
+  assert.match(Buffer.concat(transform.finish()).toString(), /response\.completed/u);
+});
+
 test("Ollama gives exactly closed parameterless functions a required native marker", () => {
   const openTool = {
     ...parameterlessTool,
