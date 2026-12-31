@@ -16,6 +16,15 @@ import { rewriteResponseFunctionCalls } from "./tool-normalization.mjs";
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const MAX_NDJSON_LINE_BYTES = 1024 * 1024;
 const MAX_PROVISIONAL_TEXT_BYTES = 64 * 1024;
+const LARGE_TOOL_INVENTORY_BYTES = 128 * 1024;
+const MAX_SHORT_QUESTION_BYTES = 2048;
+const MAX_TOOL_SIGNAL_BYTES = 256;
+const REQUEST_TOOLS = "PICKERMUX_NEEDS_TOOLS";
+const TEXT_ATTEMPT_INSTRUCTIONS =
+  "For this first pass the optional tool list is withheld. If the task can be answered directly " +
+  "from the conversation and your knowledge, answer normally. If it needs any tools, files, " +
+  "commands, external information or actions, or you are unsure, reply with only " +
+  REQUEST_TOOLS + " to receive the full tool list. Do not simulate tool results.";
 const MAX_ARGUMENT_BYTES = 64 * 1024;
 const MAX_ARGUMENT_DEPTH = 128;
 const MAX_ARGUMENT_NODES = 10_000;
@@ -401,6 +410,17 @@ export function createOllamaChatRequest(body, route, options) {
   return prepareOllamaChatRequest(body, route, options).encoded;
 }
 
+// A complete text-only answer can avoid a large prefill. The signal requests
+// another generation with the original inventory. It never names or runs a tool.
+export class OllamaToolsRequested extends Error {}
+
+function checkTextAttempt(text, terminal) {
+  if (terminal.done_reason === "stop" && Buffer.byteLength(text) <= MAX_TOOL_SIGNAL_BYTES &&
+    text.trim() === REQUEST_TOOLS) {
+    throw new OllamaToolsRequested();
+  }
+}
+
 export function prepareOllamaChatRequest(body, route, {
   maxBytes = MAX_RESPONSE_BYTES, allowTools = false, imageWireModel, toolCodec,
 } = {}) {
@@ -452,6 +472,8 @@ export function prepareOllamaChatRequest(body, route, {
   requestAssert(allowTools || imageWireModel !== undefined ? isPinnedWireModel(wireModel) : validName(wireModel));
   requestAssert(!allowTools || wireModel === route.ollamaWireModel);
   const messages = conversationMessages(body, tools, toolCodec, imageWireModel === undefined ? undefined : maxBytes);
+  const last = messages.at(-1);
+  const originalSystem = messages[0]?.role === "system" ? messages[0].content : undefined;
   // The native API cannot enforce a serial tool policy at generation time.
   if (advertised.length > 0) {
     if (messages[0].role === "system") messages[0].content += `\n\n${SERIAL_TOOL_INSTRUCTIONS}`;
@@ -476,6 +498,19 @@ export function prepareOllamaChatRequest(body, route, {
   return {
     encoded,
     noArgumentTools,
+    prepareTextAttempt() {
+      if (!allowTools || last?.role !== "user" || Buffer.byteLength(last.content) > MAX_SHORT_QUESTION_BYTES ||
+        messages.some((message) => message.role === "tool" || message.images) ||
+        (body.max_output_tokens !== undefined && body.max_output_tokens < 64) ||
+        encoded.length < LARGE_TOOL_INVENTORY_BYTES ||
+        Buffer.byteLength(JSON.stringify(advertised)) < LARGE_TOOL_INVENTORY_BYTES) return undefined;
+      const content = originalSystem === undefined ? TEXT_ATTEMPT_INSTRUCTIONS
+        : originalSystem + "\n\n" + TEXT_ATTEMPT_INSTRUCTIONS;
+      return Buffer.from(JSON.stringify({
+        ...wireRequest, tools: undefined,
+        messages: [{ role: "system", content }, ...messages.slice(1)],
+      }));
+    },
     prepareToolRetry() {
       const [system, ...history] = messages;
       // Reuse the validated request. Never add anything from the rejected response.
@@ -608,6 +643,26 @@ function validateWireToolCall(call, toolCodec, noArgumentTools, expectedIndex) {
   return "{}";
 }
 
+// Match only reviewed Ollama parser errors. Never propagate the provider's
+// message, the proposed name or any partially decoded arguments.
+function parserFailure(value, toolCodec) {
+  if (!toolCodec?.allowedWireNames?.size || !onlyKeys(value, ["error", "status"]) ||
+    (value.status !== undefined && value.status !== 500) || typeof value.error !== "string") return;
+  if (value.error === "nemochonk: the response ended inside a tool call") {
+    return ollamaResponseError("OLLAMA_PARSER_INCOMPLETE_CALL", "Ollama could not finish parsing a tool call");
+  }
+  const unknown = /^tool '([A-Za-z0-9_.-]{1,256})' not found$/u.exec(value.error);
+  if (unknown && !toolCodec.allowedWireNames.has(unknown[1])) {
+    return ollamaResponseError("OLLAMA_PARSER_UNKNOWN_TOOL", "Ollama could not match the generated tool name");
+  }
+}
+
+export function projectOllamaServerError(buffer, toolCodec) {
+  const source = decode(new TextDecoder("utf-8", { fatal: true }), buffer);
+  return parserFailure(parseOllamaJson(source, false), toolCodec) ??
+    new ResponseTransformError("Ollama returned an unsuccessful response");
+}
+
 function readChunk(source, wireModel, toolCodec, noArgumentTools, {
   previousCalls = 0, serialToolIds,
 } = {}) {
@@ -616,7 +671,8 @@ function readChunk(source, wireModel, toolCodec, noArgumentTools, {
   const value = parseOllamaJson(source, allowToolCalls);
   if (onlyKeys(value, ["error", "status"]) && typeof value.error === "string" &&
     (value.status === undefined || (Number.isInteger(value.status) && value.status >= 400 && value.status <= 599))) {
-    throw ollamaResponseError("OLLAMA_GENERATION_FAILED", "Ollama reported a generation failure");
+    throw parserFailure(value, allowToolCalls ? toolCodec : undefined) ??
+      ollamaResponseError("OLLAMA_GENERATION_FAILED", "Ollama reported a generation failure");
   }
   responseAssert(onlyKeys(value, RESPONSE_KEYS) && value.model === wireModel &&
     typeof value.created_at === "string" && Number.isFinite(Date.parse(value.created_at)) &&
@@ -808,7 +864,7 @@ export function projectOllamaCompactionSummary(buffer, wireModel) {
 export function transformOllamaChatJson(buffer, {
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
   toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
-  onProjectedResponse, onGenerationDuration,
+  onProjectedResponse, onGenerationDuration, textAttempt = false,
 } = {}) {
   responseAssert(Buffer.isBuffer(buffer) && buffer.length <= maxBytes);
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
@@ -823,6 +879,7 @@ export function transformOllamaChatJson(buffer, {
   // Ollama aggregates non-streaming text, so its placement relative to the
   // discarded calls cannot be recovered.
   const text = callCount > 1 ? "" : value.message.content;
+  if (textAttempt) checkTextAttempt(text, value);
   const result = Buffer.from(JSON.stringify(envelope(state, status, text, usage, publicCall)));
   publishMetrics(value, status, usage, { onProjectedResponse, onGenerationDuration });
   return result;
@@ -832,7 +889,7 @@ export function transformOllamaChatJson(buffer, {
 export function createOllamaChatSseTransformer({
   model, upstreamModel, ollamaWireModel, reasoningEffort = "none", maxBytes = MAX_RESPONSE_BYTES,
   toolCodec, noArgumentTools, requireToolCall = false, serializeToolCalls = false,
-  stageProvisionalText = false,
+  stageProvisionalText = false, textAttempt = false,
   onProjectedResponse, onGenerationDuration, onProgressSample,
 } = {}) {
   const state = responseState(model, upstreamModel, reasoningEffort, ollamaWireModel);
@@ -898,6 +955,10 @@ export function createOllamaChatSseTransformer({
       if (stagedTextBytes + bytes <= MAX_PROVISIONAL_TEXT_BYTES) {
         stagedTextBytes += bytes;
         text.push(delta);
+        // A text pass cannot invoke a tool. Release ordinary answers as soon
+        // as they can no longer be the exact private signal.
+        if (textAttempt && (stagedTextBytes > MAX_TOOL_SIGNAL_BYTES ||
+          !REQUEST_TOOLS.startsWith(text.join("").trim()))) flushProvisionalText(output);
         return;
       }
       flushProvisionalText(output);
@@ -975,6 +1036,7 @@ export function createOllamaChatSseTransformer({
       for (const delta of textAfterCall) appendText(output, delta);
       appendText(output, terminal.message.content);
     }
+    if (textAttempt && staging) checkTextAttempt(text.join(""), terminal);
     flushProvisionalText(output);
     const fullText = text.join("");
     const status = terminalStatus(terminal);

@@ -209,6 +209,9 @@ Start Ollama 0.18.1 or newer with ollama serve or the Ollama app.
 Ollama discovery reads the model's reported reasoning settings from /api/show.
 Ollama Direct tools require Ollama 0.40.18 or newer, a reviewed local model identity, and explicit certification.
 PickerMux gives Codex one Ollama tool call at a time after validating the full response.
+Ollama can first answer short text questions without large optional tool lists.
+When the model requests tools, PickerMux rechecks certification and sends the full list.
+OLLAMA_PARSER_UNKNOWN_TOOL and OLLAMA_PARSER_INCOMPLETE_CALL identify known Ollama parser errors.
 Invalid Ollama tool calls include a fixed validation marker when available.
 PickerMux stages short Ollama answers during retryable tool requests and keeps local thinking live.
 Long Direct-certified Ollama chats support Codex context compaction on the same model.

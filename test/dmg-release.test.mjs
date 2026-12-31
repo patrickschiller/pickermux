@@ -880,6 +880,17 @@ test("0.55.0 release notes include staged tool recovery and the cumulative Ollam
   assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
 });
 
+test("0.56.0 release notes explain short Ollama turns and parser diagnostics", async (t) => {
+  const value = await fixture(t, "0.56.0");
+  const tag = "v0.56.0";
+  const result = await prepareDmgRelease({ ...value, tag });
+  const body = await readFile(path.join(value.outputDirectory, "release-notes.md"), "utf8");
+  assert.match(body, /skip large optional Ollama tool lists.*certification again/u);
+  assert.match(body, /OLLAMA_PARSER_UNKNOWN_TOOL.*OLLAMA_PARSER_INCOMPLETE_CALL/u);
+  assert.match(body, /Update PickerMux\.app and its installed backend/u);
+  assert.deepEqual(await verifyDmgPublication({ directory: value.outputDirectory, tag }), result);
+});
+
 test("later publication guidance keeps the Config navigation name", async (t) => {
   const value = await fixture(t, "0.24.7");
   await prepareDmgRelease({ ...value, tag: "v0.24.7" });

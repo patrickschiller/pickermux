@@ -214,6 +214,20 @@ Setup and provider switching leave Ollama certification to this explicit
 action.
 
 Direct mode supplies the function schemas available to Codex for the task.
+Starting with 0.56.0, PickerMux first tries a text answer when the optional
+Ollama tool list is at least 128 KiB after conversion and the final user
+message is at most 2,048 UTF-8 bytes. This automatic step requires a text
+conversation with no tool history, images or authenticated checkpoint,
+and an output budget of at least 64 tokens if specified. Required calls,
+certification probes and compaction skip this step.
+
+The model decides whether it needs tools. It can ask for the original
+request with all its tools by returning a fixed signal. PickerMux checks
+the current receipt and Ollama version again before sending that request.
+Both steps and any optional retry share the original timeout. The usage
+panel counts the published answer only. If the model answers from memory
+when you wanted a tool, ask explicitly for the operation and its result.
+
 Codex receives at most one tool call per response. If Ollama sends several
 optional calls, PickerMux validates the entire response before passing on
 the first call. The model must request any subsequent tool after it receives

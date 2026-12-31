@@ -94,7 +94,21 @@ switching leave Ollama certification to an explicit action.
 For a certified request, the adapter flattens Codex function and namespace
 declarations to request-local native Ollama function names. It projects
 validated tool calls and their matching history back to the Responses
-contract. Only calls authorized for the current request can be emitted to
+contract.
+
+For [eligible short text turns](CONFIGURATION.md#ollama-tool-certification)
+the adapter validates the full request and byte limit before deriving a
+tool-free first pass on the same pinned model. It preserves the conversation
+and instructions and appends fixed guidance. With no response tool codec,
+the first pass cannot produce a callable function. PickerMux buffers up to
+256 UTF-8 bytes while the text could be the exact `PICKERMUX_NEEDS_TOOLS`
+signal after trimming whitespace. Only a completed stop and clean EOF
+can trigger a second generation. It uses the original validated bytes,
+never content from the signal, after checking the receipt, runtime and
+receipt again. All attempts share the same deadline. Streaming text is
+released as soon as the signal can be ruled out.
+
+Only calls authorized for the current request can be emitted to
 Codex. When a live certified request includes tools, PickerMux instructs
 the model to emit at most one call and wait for its result. For ordinary
 certified requests where a call is optional, it can validate up to eight

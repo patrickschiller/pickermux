@@ -49,8 +49,10 @@ import {
 } from "./mlx-chat.mjs";
 import {
   createOllamaChatSseTransformer,
+  OllamaToolsRequested,
   ollamaToolCallDiagnostic,
   projectOllamaCompanionInput,
+  projectOllamaServerError,
   prepareOllamaChatRequest,
   projectOllamaCompactionSummary,
   transformOllamaChatJson,
@@ -310,6 +312,8 @@ const PUBLIC_ERROR_CODES = new Set([
   "NOT_FOUND",
   "OLLAMA_COMPACTED_HISTORY_UNSUPPORTED",
   "OLLAMA_GENERATION_FAILED",
+  "OLLAMA_PARSER_UNKNOWN_TOOL",
+  "OLLAMA_PARSER_INCOMPLETE_CALL",
   "OLLAMA_IMAGE_COMPACTION_UNSUPPORTED",
   "OLLAMA_IMAGE_NOT_CERTIFIED",
   "OLLAMA_IMAGE_UNSUPPORTED",
@@ -1382,6 +1386,8 @@ function publicProxyError(error) {
     NOT_FOUND: "Endpoint not found",
     OLLAMA_COMPACTED_HISTORY_UNSUPPORTED: "Ollama cannot continue this compacted chat. Start a new chat with Ollama or continue with the model that created the compacted history",
     OLLAMA_GENERATION_FAILED: "Ollama stopped while generating this response. Check the local Ollama server and retry",
+    OLLAMA_PARSER_UNKNOWN_TOOL: "Ollama's parser reported an unknown tool name. Retry with an available tool (OLLAMA_PARSER_UNKNOWN_TOOL)",
+    OLLAMA_PARSER_INCOMPLETE_CALL: "Ollama's parser reached the end of an unfinished tool call. Retry a smaller step (OLLAMA_PARSER_INCOMPLETE_CALL)",
     OLLAMA_IMAGE_COMPACTION_UNSUPPORTED: "Ollama cannot compact chat history with image attachments. Start a new chat when more context is needed",
     OLLAMA_IMAGE_NOT_CERTIFIED: "The selected Ollama model needs image certification. Use Certify models in PickerMux with Codex closed, or select a model that supports images",
     OLLAMA_IMAGE_UNSUPPORTED: "Attach a PNG, JPEG, or WebP image directly in Codex using standard detail. Check that the image fits the request size limit",
@@ -1512,13 +1518,14 @@ function relayUpstream({
         !sseTransformer.hasTerminalEvent()
       ) {
         const detail = publicProxyError(error);
+        const suffix = " (" + detail.code + ")";
         // Codex surfaces response.failed only after a clean EOF. This fixed
         // terminal cannot authorize a call or disclose an upstream error body.
         response.end(`event: response.failed\ndata: ${JSON.stringify({
           type: "response.failed",
           response: {
             status: "failed",
-            error: { code: detail.code, message: `${detail.message} (${detail.code})` },
+            error: { code: detail.code, message: detail.message.endsWith(suffix) ? detail.message : detail.message + suffix },
           },
         })}\n\n`);
       } else {
@@ -1634,7 +1641,12 @@ function relayUpstream({
           if (ollamaResponse) {
             const expectedType = ollamaResponse.stream ? "application/x-ndjson" : "application/json";
             const contentType = String(incoming.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
-            if (incoming.statusCode !== 200 || contentType !== expectedType) {
+            if (incoming.statusCode === 500 && contentType === "application/json" &&
+                ollamaResponse.toolCodec?.allowedWireNames?.size) {
+              // Before the first streamed frame Ollama uses an HTTP error.
+              // This branch can never produce a successful response.
+              transformMode = "ollama-error";
+            } else if (incoming.statusCode !== 200 || contentType !== expectedType) {
               throw new ResponsesProxyError("Unknown or unsuccessful local Ollama response", {
                 code: "UPSTREAM_RESPONSE_ERROR",
               });
@@ -1687,7 +1699,7 @@ function relayUpstream({
               });
             }
           }
-          transformMode =
+          transformMode ??=
             nativeReviewResponse
               ? "review-buffer"
               : chatResponse
@@ -1779,9 +1791,11 @@ function relayUpstream({
             limits.streamIdleTimeoutMs,
           );
           try {
-            if (["json", "chat-json", "search-json", "compaction-json", "live-sdp", "review-buffer"].includes(transformMode)) {
+            if (["json", "chat-json", "ollama-error", "search-json", "compaction-json", "live-sdp", "review-buffer"].includes(transformMode)) {
               jsonBytes += chunk.length;
-              const maxBytes = liveResponse
+              const maxBytes = transformMode === "ollama-error"
+                ? 4096
+                : liveResponse
                 ? MAX_LIVE_RESPONSE_BYTES
                 : compactionResponse
                 ? MAX_COMPACTION_RESPONSE_BYTES
@@ -1813,7 +1827,9 @@ function relayUpstream({
             tokenUsageObserver.requestDuration(Math.max(1, Math.round(performance.now() - requestStarted)));
           }
           try {
-            if (transformMode === "review-buffer") {
+            if (transformMode === "ollama-error") {
+              throw projectOllamaServerError(Buffer.concat(jsonChunks), ollamaResponse.toolCodec);
+            } else if (transformMode === "review-buffer") {
               writeChunk(validateNativeReviewResponse(
                 Buffer.concat(jsonChunks), String(incoming.headers["content-type"]),
               ));
@@ -2301,8 +2317,10 @@ export function createResponsesProxy({
             };
           } else if (ollamaResponse?.serializeToolCalls && prepared.prepareToolRetry) {
             ollamaRetry = {
+              textBody: ownCompactionState ? undefined : prepared.prepareTextAttempt(),
               prepare: prepared.prepareToolRetry, assertCurrentCertification, assertRuntimeIdentity,
-              canRetry: (error) => error instanceof ResponseTransformError && error.code === "OLLAMA_TOOL_CALL_NOT_ADVERTISED",
+              canRetry: (error) => error instanceof ResponseTransformError &&
+                ["OLLAMA_TOOL_CALL_NOT_ADVERTISED", "OLLAMA_PARSER_UNKNOWN_TOOL"].includes(error.code),
             };
           }
         }
@@ -2401,17 +2419,6 @@ export function createResponsesProxy({
 
         // A replacement may run only before any response has been sent to Codex.
         const upstreamDeadline = performance.now() + limits.upstreamTotalTimeoutMs;
-        const retryFailure = await relayUpstream({
-          ...relayOptions, upstreamDeadline, canRetry: ollamaRetry.canRetry,
-        });
-        if (!retryFailure) return;
-        if (request.aborted || response.destroyed || response.writableEnded) {
-          tokenUsageObserver?.finish();
-          return;
-        }
-
-        const body = ollamaRetry.prepare();
-        if (!body) throw retryFailure;
         const remainingTime = () => {
           const remaining = Math.ceil(upstreamDeadline - performance.now());
           if (remaining <= 0) {
@@ -2421,10 +2428,35 @@ export function createResponsesProxy({
           }
           return remaining;
         };
-        await ollamaRetry.assertCurrentCertification();
-        await ollamaRetry.assertRuntimeIdentity(remainingTime(), remainingTime);
-        await ollamaRetry.assertCurrentCertification();
-        remainingTime();
+        const revalidate = async () => {
+          await ollamaRetry.assertCurrentCertification();
+          await ollamaRetry.assertRuntimeIdentity(remainingTime(), remainingTime);
+          await ollamaRetry.assertCurrentCertification();
+          remainingTime();
+        };
+        const disconnected = () => request.aborted || response.destroyed || response.writableEnded;
+        if (ollamaRetry.textBody) {
+          const body = ollamaRetry.textBody;
+          const requested = await relayUpstream({
+            ...relayOptions, upstreamDeadline, body,
+            headers: { ...headers, "content-length": String(body.length) },
+            ollamaResponse: { ...ollamaResponse, textAttempt: true, toolCodec: undefined, noArgumentTools: undefined },
+            canRetry: (error) => error instanceof OllamaToolsRequested,
+          });
+          if (!requested) return;
+          if (disconnected()) return tokenUsageObserver?.finish();
+          await revalidate();
+          if (disconnected()) return tokenUsageObserver?.finish();
+        }
+        const retryFailure = await relayUpstream({
+          ...relayOptions, upstreamDeadline, canRetry: ollamaRetry.canRetry,
+        });
+        if (!retryFailure) return;
+        if (disconnected()) return tokenUsageObserver?.finish();
+        const body = ollamaRetry.prepare();
+        if (!body) throw retryFailure;
+        await revalidate();
+        if (disconnected()) return tokenUsageObserver?.finish();
         await relayUpstream({
           ...relayOptions, body, upstreamDeadline,
           headers: { ...headers, "content-length": String(body.length) },

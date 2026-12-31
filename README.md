@@ -156,6 +156,13 @@ after certification and select the exact certified model. Certification
 checks tool calls and their results at every reasoning level offered for the
 model. Codex controls tool execution and approvals.
 
+With PickerMux 0.56.0, short text questions can start without a large
+optional tool list. This saves the model from processing thousands of
+tokens of tool definitions for a simple answer. If the model requests
+tools, PickerMux checks certification again and resends the original
+request with all its tools. This can add a generation step for tool tasks.
+Existing Direct certifications still work when their bindings match.
+
 PickerMux asks Ollama to finish the response after one tool call and wait
 for its result. If it sends several optional calls, Codex receives the first
 only after PickerMux validates the complete response. When tools are

@@ -198,6 +198,16 @@ SHA-256 in [Casks/pickermux.rb](../Casks/pickermux.rb). Use the checksum for the
 published DMG from its release-body record. Check that the cask URL resolves to
 that version's signed DMG and the download matches the checksum before merging.
 
+## 0.56.0 Ollama short text acceptance
+
+Use an authorized local Direct-certified Ollama model and a synthetic
+optional tool inventory over 128 KiB. Check a streamed short answer and a
+nonstreaming follow-up, then request one synthetic function and replay its
+result. Verify that only the tool task needs the full inventory, that the
+receipt is rechecked and that Codex receives only the validated call.
+Use offline fixtures for stale receipts, unauthorized calls, malformed
+streams and parser failures before and after the first provider frame.
+
 ## 0.55.0 Ollama recovery acceptance
 
 Repeat the applicable 0.54.4 staged-text retry and 0.54.2 delegated chat

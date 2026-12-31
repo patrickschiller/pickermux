@@ -537,6 +537,163 @@ test("certified Ollama accepts a large Codex function inventory and replays an e
   assert.equal((await proxy.performance()).providers[0].generationDurationMs, 200);
 });
 
+const largeOllamaTools = [{
+  type: "namespace", name: "workspace", tools: [{
+    type: "function", name: "read_version", description: "schema-canary".repeat(12_000),
+    parameters: { type: "object", properties: { file: { type: "string" } } },
+  }],
+}];
+const directOptions = { ollamaOverrides: OLLAMA_CERTIFIED_ROUTE, ollamaVersion: "0.40.18" };
+const pinned = { model: OLLAMA_PINNED_MODEL };
+const ndjsonHeaders = { "content-type": "application/x-ndjson" };
+
+test("Short Ollama answers skip optional schemas and never gain tool authority", async (t) => {
+  const proxy = await harness(t, directOptions);
+  const input = [{ role: "developer", content: "Keep policy." }, { role: "user", content: "Hi" }];
+  const request = { model: OLLAMA_SLUG, instructions: "Keep instructions.", input, tools: largeOllamaTools };
+  for (const stream of [false, true]) {
+    const fixture = (body) => ({ body, headers: stream ? ndjsonHeaders : undefined });
+    proxy.fixtures.push(fixture(ndjson(ollamaTerminal("Hello", pinned))), fixture(ndjson(unadvertisedOllamaCall())));
+    const result = await proxy.send({ ...request, stream });
+    assert.equal(result.status, 200);
+    assert.match(result.body.toString(), /Hello/u);
+    const rejected = await proxy.send({ ...request, stream });
+    assert.equal(rejected.status, 502);
+    assert.equal(JSON.parse(rejected.body).error.code, "OLLAMA_TOOL_OUTPUT_UNSUPPORTED");
+    assert.doesNotMatch(rejected.body.toString(), /canary/u);
+  }
+  assert.equal(proxy.upstreamRequests.length, 4);
+  for (const { body } of proxy.upstreamRequests) {
+    assert.equal(body.tools, undefined);
+    assert.equal(body.model, OLLAMA_PINNED_MODEL);
+    assert.match(body.messages[0].content, /^Keep instructions\.\n\nKeep policy\./u);
+    assert.deepEqual(body.messages.at(-1), input.at(-1));
+    assert.doesNotMatch(JSON.stringify(body), /canary/u);
+  }
+  assert.equal((await proxy.send({ ...request, tools: [...largeOllamaTools, ...largeOllamaTools] })).status, 400);
+  assert.equal(proxy.upstreamRequests.length, 4);
+});
+
+test("A complete private Ollama signal restores only the validated original tools and rechecks the receipt", async (t) => {
+  const admissions = [];
+  const proxy = await harness(t, { ...directOptions, gate: async (entry) => admissions.push(entry) });
+  for (const stream of [false, true]) {
+    const headers = stream ? ndjsonHeaders : undefined;
+    const frames = stream ? [ollamaReply(" PICKERMUX_", pinned)] : [];
+    proxy.fixtures.push({ headers, body: ndjson(...frames, ollamaTerminal(stream ? "NEEDS_TOOLS" : "PICKERMUX_NEEDS_TOOLS",
+      { ...pinned, prompt_eval_count: 111 })) }, (res, { body }) => {
+      res.writeHead(200, headers ?? { "content-type": "application/json" });
+      res.end(ndjson(ollamaTerminal("", { ...pinned, message: { role: "assistant", content: "", tool_calls: [
+        { function: { index: 0, name: body.tools[0].function.name, arguments: { file: "version" } } },
+      ] } })));
+    });
+    const result = await proxy.send({
+      model: OLLAMA_SLUG, tools: largeOllamaTools, tool_choice: "auto", stream, input: "Read a version",
+    }, { headers: { authorization: "Bearer forbidden-secret", cookie: "forbidden-cookie" } });
+    assert.equal(result.status, 200);
+    assert.doesNotMatch(result.body.toString(), /PICKERMUX_|canary|sha256:/u);
+    const response = stream ? responseEvents(result.body).at(-1).response : JSON.parse(result.body);
+    assert.equal(response.output.length, 1);
+    assert.equal(response.output[0].name, "read_version");
+    assert.equal(response.output[0].namespace, "workspace");
+    assert.equal(response.usage.input_tokens, 15);
+    const [first, full] = proxy.upstreamRequests.slice(-2);
+    assert.equal(first.body.tools, undefined);
+    assert.equal(full.body.model, OLLAMA_PINNED_MODEL);
+    assert.equal(full.body.tools.length, 1);
+    assert.equal(full.body.tools[0].function.description, largeOllamaTools[0].tools[0].description);
+    assert.deepEqual(first.body.messages.slice(1), full.body.messages.slice(1));
+    assert.doesNotMatch(JSON.stringify(full), /PICKERMUX_|forbidden/u);
+    assert.doesNotMatch(JSON.stringify(first), /forbidden|canary/u);
+  }
+  assert.equal(admissions.length, 6);
+  assert.ok(admissions.every((entry) => entry.requiredDirectFingerprint === OLLAMA_DIRECT_FINGERPRINT));
+  assert.equal(proxy.ollamaVersionChecks, 4);
+  assert.equal((await proxy.health()).providers[0].requests, 2);
+});
+
+test("Ollama cannot restore tools after a revoked receipt, changed server or malformed stream", async (t) => {
+  for (const reason of ["revoked", "changed", "trailing", "incomplete", "quoted"]) {
+    let checks = 0;
+    const proxy = await harness(t, {
+      ...directOptions,
+      gate: async () => { if (++checks === 3 && reason === "revoked") throw new Error("private-canary"); },
+      ollamaVersion: (check) => check === 2 && reason === "changed" ? "0.40.19" : "0.40.18",
+    });
+    const signal = "PICKERMUX_NEEDS_TOOLS";
+    const response = ollamaTerminal(reason === "quoted" ? "Example: " + signal : signal, {
+      ...pinned, done_reason: reason === "incomplete" ? "length" : "stop",
+    });
+    proxy.fixtures.push({ headers: ndjsonHeaders, body: ndjson(response) + (reason === "trailing" ? "garbage" : "") });
+    const result = await proxy.send({ model: OLLAMA_SLUG, tools: largeOllamaTools, stream: true });
+    assert.equal(result.status, { revoked: 503, changed: 503, trailing: 502, incomplete: 200, quoted: 200 }[reason]);
+    assert.equal(proxy.upstreamRequests.length, 1);
+    assert.equal(proxy.upstreamRequests[0].body.tools, undefined);
+    assert.doesNotMatch(result.body.toString(), /canary/u);
+  }
+});
+
+test("Ollama parser failures are narrowly classified, private and eligible for at most one optional retry", async (t) => {
+  const proxy = await harness(t, directOptions);
+  const tools = [{ type: "function", name: "read_version", parameters: { type: "object" } }];
+  const request = { model: OLLAMA_SLUG, tools, stream: true };
+  const unknown = { error: "tool 'private-canary' not found" };
+  const unfinished = { error: "nemochonk: the response ended inside a tool call" };
+  for (const [frame, status, expected, attempts] of [
+    [unknown, 200, "OLLAMA_PARSER_UNKNOWN_TOOL", 2],
+    [unknown, 500, "OLLAMA_PARSER_UNKNOWN_TOOL", 2],
+    [unfinished, 200, "OLLAMA_PARSER_INCOMPLETE_CALL", 1],
+    [unfinished, 500, "OLLAMA_PARSER_INCOMPLETE_CALL", 1],
+    [{ error: "tool 'read_version' not found" }, 200, "OLLAMA_GENERATION_FAILED", 1],
+    [{ ...unknown, status: 401 }, 200, "OLLAMA_GENERATION_FAILED", 1],
+    [{ error: unknown.error + " extra" }, 200, "OLLAMA_GENERATION_FAILED", 1],
+    [{ ...unknown, secret: "private-canary" }, 500, "UPSTREAM_RESPONSE_ERROR", 1],
+    [{ error: "x".repeat(4096) }, 500, "UPSTREAM_RESPONSE_ERROR", 1],
+    [ollamaTerminal("private-canary", pinned), 500, "UPSTREAM_RESPONSE_ERROR", 1],
+  ]) {
+    const fixture = status === 500 ? { status, body: ndjson(frame) }
+      : { headers: ndjsonHeaders, body: ndjson(ollamaReply("private-canary", pinned), frame) };
+    const before = proxy.upstreamRequests.length;
+    proxy.fixtures.push(...Array(attempts).fill(fixture));
+    const result = await proxy.send(request);
+    assert.equal(result.status, 502);
+    assert.equal(JSON.parse(result.body).error.code, expected);
+    assert.equal(proxy.upstreamRequests.length - before, attempts);
+    assert.doesNotMatch(result.body.toString(), /canary|nemochonk/u);
+  }
+  proxy.fixtures.push({ body: ndjson(unknown) }, { body: ndjson(ollamaTerminal("Done", pinned)) });
+  const result = await proxy.send({ ...request, stream: false });
+  assert.equal(result.status, 200);
+  assert.match(result.body.toString(), /Done/u);
+  assert.doesNotMatch(JSON.stringify(proxy.upstreamRequests), /canary/u);
+});
+
+test("Ollama parser errors cannot retry probes, required calls or published streams", async (t) => {
+  const proxy = await harness(t, directOptions);
+  const failure = { error: "tool 'private-canary' not found" };
+  for (const [tool_choice, headers] of [["auto", { [CERTIFICATION_HEADER]: INSTANCE }], ["required", {}]]) {
+    proxy.fixtures.push({ status: 500, body: ndjson(failure) });
+    const result = await proxy.send({ model: OLLAMA_SLUG, tools: largeOllamaTools, tool_choice }, { headers });
+    assert.equal(result.status, 502);
+    assert.equal(JSON.parse(result.body).error.code, "OLLAMA_PARSER_UNKNOWN_TOOL");
+    assert.equal(proxy.upstreamRequests.at(-1).body.tools.length, 1);
+  }
+  proxy.fixtures.push((res) => {
+    res.writeHead(200, ndjsonHeaders);
+    res.write(ndjson(ollamaReply("x".repeat(65_537), pinned)));
+    setTimeout(() => res.end(ndjson(failure)), 20);
+  });
+  const result = await proxy.send({
+    model: OLLAMA_SLUG, stream: true, tools: [{ type: "function", name: "test", parameters: { type: "object" } }],
+  });
+  const last = responseEvents(result.body).at(-1);
+  assert.equal(last.type, "response.failed");
+  assert.equal(last.response.error.code, "OLLAMA_PARSER_UNKNOWN_TOOL");
+  assert.equal(last.response.error.message.split("OLLAMA_PARSER_UNKNOWN_TOOL").length, 2);
+  assert.doesNotMatch(result.body.toString(), /canary/u);
+  assert.equal(proxy.upstreamRequests.length, 3);
+});
+
 test("Ollama retries an unadvertised optional call before output and publishes only the replacement", async (t) => {
   const proxy = await harness(t, {
     ollamaOverrides: {

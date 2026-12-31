@@ -257,6 +257,12 @@ diagnostic when reporting a failure. Keep the chat and summary private.
 
 ## An Ollama request fails while generating
 
+If a short question spends minutes in **Preparing**, check the input
+count in **Last model request**. A large tool list can dominate the first
+turn. Update the app and installed backend to 0.56.0 or later for the
+[short text optimization](CONFIGURATION.md#ollama-tool-certification).
+Tool requests can still take time to process the full list.
+
 Ollama can start `/api/chat` with HTTP 200 and then fail during generation.
 PickerMux 0.52.1 distinguishes failures in certified tool calls and incomplete
 streams. Codex receives at most one tool call per reply. If Ollama sends
@@ -278,6 +284,8 @@ configured total limit for the request, including any tool retry.
 | Code | Meaning |
 | --- | --- |
 | `OLLAMA_GENERATION_FAILED` | Ollama reported a generation failure in the response body. Retry with a short prompt in a new text chat. If it repeats, note the fixed code and the time of the request to check against Ollama’s server log. |
+| `OLLAMA_PARSER_UNKNOWN_TOOL` | Ollama's parser reported a tool name outside the current list. PickerMux can retry once for an optional call before any visible output. Ask for one available operation if the error persists. |
+| `OLLAMA_PARSER_INCOMPLETE_CALL` | Ollama's parser reached the end of a tool call without a complete name or argument object. Retry with a smaller step. |
 | `OLLAMA_TOOL_OUTPUT_UNSUPPORTED` | Ollama returned a tool-call field without permission to use tools. Certify the local model for Direct tools, or choose a native or certified model with the tools needed by your task. |
 | `OLLAMA_MULTIPLE_TOOL_CALLS` | Ollama returned more calls than the request permits, including calls spread across stream chunks. Ask for one tool call per reply and wait for its result. |
 | `OLLAMA_TOOL_CALL_NOT_ADVERTISED` | Ollama chose a function that PickerMux had not made available for that request. |

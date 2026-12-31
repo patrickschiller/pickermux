@@ -17,6 +17,21 @@ public 0.52.1 release.
 
 ## [Unreleased]
 
+## [0.56.0] - 2026-12-31
+
+### Changed
+
+- Let Direct-certified Ollama models answer short text questions without
+  first processing a large optional tool inventory. When the model requests
+  tools, recheck its receipt and runtime before restoring the complete list.
+  The extra generation shares the original deadline.
+
+### Fixed
+
+- Distinguish an unknown tool name and an unfinished call reported by
+  Ollama's parser from generic generation failures. Retry an unknown
+  optional tool once before any visible output. Keep provider text private.
+
 ## [0.55.0] - 2026-12-07
 
 ### Fixed
@@ -1451,7 +1466,8 @@ confirm the release date before tagging. See the
   paths and file types, refuses root execution and foreign launchers, and
   restores the previous distribution state when activation fails.
 
-[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.55.0...HEAD
+[Unreleased]: https://github.com/patrickschiller/pickermux/compare/v0.56.0...HEAD
+[0.56.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.56.0
 [0.55.0]: https://github.com/patrickschiller/pickermux/releases/tag/v0.55.0
 [0.54.4]: https://github.com/patrickschiller/pickermux/pull/59
 [0.54.3]: https://github.com/patrickschiller/pickermux/pull/58
